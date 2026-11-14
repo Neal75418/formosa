@@ -9,6 +9,10 @@
 # macOS
 .DS_Store
 
+# 地圖產生腳本：解壓縮的 OSM 快照與 Python 快取（repo 只存 .osm.xz）
+tools/map/data/*.osm
+__pycache__/
+
 # 備份檔案
 *.bak
 *.swp

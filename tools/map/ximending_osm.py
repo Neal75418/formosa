@@ -3,19 +3,26 @@
 
 地圖資料 © OpenStreetMap contributors，ODbL 授權（https://www.openstreetmap.org/copyright）。
 - 圖片是「Produced Work」：保留標註即可
-- 換算後的版面資料（ximending_layout.json）是「衍生資料庫」：遊戲一旦公開散布，這份資料（含之後的手動修改）
-  必須依 ODbL 提供，所以它與自創內容（店名、招牌等）要分檔存放，並保存當次使用的 .osm 快照
+- 換算後的資料（遊戲讀的 assets/levels/ximending_osm.ron，以及 --out 資料夾裡的 ximending_layout.json）是
+  「衍生資料庫」：遊戲一旦公開散布，這份資料（含之後的手動修改）必須依 ODbL 提供，所以它與自創內容
+  （店名、招牌等）要分檔存放，並保存當次使用的 .osm 快照
 
 用法：
     python3 tools/map/ximending_osm.py --out <資料夾>                  # 從 OSM 官方 API 下載一次
-    python3 tools/map/ximending_osm.py --out <資料夾> --osm <檔案.osm>   # 用已下載的資料
+    python3 tools/map/ximending_osm.py --out <資料夾> --osm <檔案>       # 用已下載的資料（.osm 或 .osm.xz）
     --png   用 Chrome 無頭模式把 SVG 轉成 PNG（字型用 repo 內的 Noto Sans TC）
+    --ron <檔案>   另外輸出遊戲讀的 OSM 衍生資料檔（assets/levels/ximending_osm.ron）
+    --snapshot <檔案.osm.xz>   把這次用的 .osm 去掉貢獻者帳號資訊後壓成 xz 另存（存進 repo 用）
+
+遊戲用的資料檔要能重現：快照存在 tools/map/data/，檔名帶下載日期；重新產生時用
+    python3 tools/map/ximending_osm.py --out <資料夾> --osm tools/map/data/<快照>.osm.xz --ron assets/levels/ximending_osm.ron
 
 座標慣例與遊戲一致：+X 東、+Z 南；原點＝漢中街中心 × 峨嵋街中心。
 """
 
 import argparse
 import json
+import lzma
 import math
 import os
 import shutil
@@ -77,6 +84,7 @@ SEGMENTS = [
 LANDMARK_WAYS = {
     "西門紅樓": "西門紅樓", "台北天后宮": "台北天后宮", "萬年大樓": "萬年商業大樓", "誠品生活": "誠品生活",
     "獅子林": "獅子林商業大樓", "電影公園": "臺北市電影主題公園", "in89": "in89豪華數位影城", "西門町派出所": "西門町派出所",
+    "峨嵋停車場": "峨眉停車場",
 }
 LANDMARK_POIS = {
     "捷運1號出口": "西門捷運站1號出口", "捷運2號出口": "西門捷運站2號出口", "捷運3號出口": "西門捷運站3號出口",
@@ -131,8 +139,26 @@ def assemble_rings(parts):
     return rings
 
 
+def parse_osm(path):
+    """讀 .osm 或 xz 壓縮的 .osm.xz"""
+    if path.endswith(".xz"):
+        with lzma.open(path) as f:
+            return ET.parse(f)
+    return ET.parse(path)
+
+
+def write_snapshot(src, dest):
+    """存進 repo 的快照：去掉每個節點、路、關聯上的貢獻者帳號資訊（user、uid、changeset；換算用不到），壓成 xz"""
+    tree = parse_osm(src)
+    for element in tree.getroot():
+        for key in ("user", "uid", "changeset"):
+            element.attrib.pop(key, None)
+    with lzma.open(dest, "wb", preset=9) as f:
+        tree.write(f, encoding="utf-8", xml_declaration=True)
+
+
 def load_osm(path):
-    root = ET.parse(path).getroot()
+    root = parse_osm(path).getroot()
     latest = {"node": None, "way": None, "relation": None}
     nodes, pois, signals = {}, [], []
     for n in root.iter("node"):
@@ -316,6 +342,7 @@ def build_layout(meta, pois, ways, buildings, signals):
         r1 = endpoint(b, False)
         f = fz if axis == 1 else fx
         seg = {"name": name, "axis": "z" if axis == 1 else "x", "from": f(r0), "to": f(r1), "width": width[name], "kind": kind,
+               "ends": [a if isinstance(a, str) else None, b if isinstance(b, str) else None],
                "oneway": oneway_in_range(name, ways, axis, real[name], width[name] / 2, r0, r1) if kind == "road" else None}
         seg["x" if axis == 1 else "z"] = (fx if axis == 1 else fz)(real[name])
         segments.append(seg)
@@ -590,6 +617,82 @@ def svg_plan(ways, buildings, layout, game):
     return "\n".join(o), size
 
 
+def ron_num(v):
+    """遊戲座標取到 0.1 m：資料檔好讀，OSM 節點大多數的微小編輯也不會改到它"""
+    r = round(v, 1)
+    return f"{0.0 if r == 0 else r:.1f}"
+
+
+def ron_curb(v):
+    """路緣的座標（取到 0.1 m 的中線 ± 半個路寬）最多兩位小數，照實寫"""
+    r = round(v, 2)
+    text = f"{0.0 if r == 0 else r:.2f}"
+    return text[:-1] if text.endswith("0") else text
+
+
+def ron_segment_ends(seg, segments):
+    """路段兩端寫進資料檔的座標：接到交叉路的那一端，用「資料檔裡那條路的中線（已取到 0.1 m）± 半個路寬」算，
+    路段才會剛好接在路緣上。各自四捨五入的話，端點和路緣會差到 0.05 m，遊戲會判成沒接上"""
+    centers = {s["name"]: round(s["x"] if s["axis"] == "z" else s["z"], 1) for s in segments}
+    widths = {s["name"]: s["width"] for s in segments}
+    out = []
+    for value, cross, sign in ((seg["from"], seg["ends"][0], 1), (seg["to"], seg["ends"][1], -1)):
+        if cross in centers:
+            # 起點接在交叉路的遠側路緣（中線 + 半寬），終點接在近側路緣（中線 − 半寬）
+            curb = centers[cross] + sign * widths[cross] / 2
+            # 和換算出來的端點只該差在取整（各 0.05 m）；差更多就是指錯交叉路了
+            assert abs(curb - value) < 0.11, f"{seg['name']} 的端點 {value} 離 {cross} 的路緣 {curb} 太遠"
+            out.append(ron_curb(curb))
+        else:
+            out.append(ron_num(value))
+    return out
+
+
+def ron_rect(x0, x1, z0, z1):
+    return f"(min_x: {ron_num(x0)}, max_x: {ron_num(x1)}, min_z: {ron_num(z0)}, max_z: {ron_num(z1)})"
+
+
+def ron_text(layout):
+    """遊戲讀的 OSM 衍生資料檔：只做座標換算，不做篩選、裁切（那些規則在遊戲程式裡，有測試）"""
+    src = layout["source"]
+    edits = src["latest_edit"]
+    b = layout["bounds"]
+    out = [
+        "// 西門町地圖：OpenStreetMap 衍生的幾何資料。由 tools/map/ximending_osm.py 產生，不要手改",
+        f"// {ATTRIBUTION}，https://www.openstreetmap.org/copyright",
+        f"// 來源快照：{src['file']}（最新編輯 node {edits['node']}、way {edits['way']}、relation {edits['relation']}）",
+        f"// 換算：整張圖轉正 {abs(GRID_ROTATION_DEG)}°、街廓長度壓到 {BLOCK_SCALE} 倍、路寬不壓；原點＝漢中街中心 × 峨嵋街中心",
+        "// 座標：+X 東、+Z 南，單位公尺",
+        "(",
+        "    // 可活動範圍",
+        f"    bounds: {ron_rect(b['min_x'], b['max_x'], b['min_z'], b['max_z'])},",
+        "    // 路網：at 是中線位置（南北向是 X、東西向是 Z），from／to 是沿路方向的起訖；路寬是兩側建築立面之間的距離。",
+        "    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）",
+        "    roads: [",
+    ]
+    for s in layout["segments"]:
+        ns = s["axis"] == "z"
+        start, end = ron_segment_ends(s, layout["segments"])
+        out.append(
+            f'        (street: "{s["name"]}", axis: {"NorthSouth" if ns else "EastWest"}, at: {ron_num(s["x"] if ns else s["z"])}, '
+            f'width: {ron_num(s["width"])}, from: {start}, to: {end}, '
+            f'kind: {"Asphalt" if s["kind"] == "road" else "Pedestrian"}),'
+        )
+    out += ["    ],", "    // 有號誌的路口：兩條路名（南北向, 東西向）", "    signal_junctions: ["]
+    ns_names = {s["name"] for s in layout["segments"] if s["axis"] == "z"}
+    for a, c in layout["signals"]["intersections"]:
+        ns, ew = (a, c) if a in ns_names else (c, a)
+        out.append(f'        ("{ns}", "{ew}"),')
+    out += ["    ],", "    // 地標的輪廓：外接矩形與 OSM 標的樓層數（沒標是 None）", "    landmarks: ["]
+    for name, lm in layout["landmarks"].items():
+        if "rect" not in lm:
+            continue
+        levels = f"Some({int(float(lm['levels']))})" if lm["levels"] else "None"
+        out.append(f'        (name: "{name}", rect: {ron_rect(*lm["rect"])}, levels: {levels}),')
+    out += ["    ],", ")", ""]
+    return "\n".join(out)
+
+
 def find_chrome():
     mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if os.path.exists(mac):
@@ -617,16 +720,24 @@ def to_png(svg_path, size):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="輸出資料夾")
-    ap.add_argument("--osm", help="已下載的 .osm；省略則從 OSM 官方 API 下載一次")
+    ap.add_argument("--osm", help="已下載的 .osm 或 .osm.xz；省略則從 OSM 官方 API 下載一次")
+    ap.add_argument("--snapshot", help="把這次用的 .osm 去掉貢獻者帳號資訊後壓成 xz 另存（.osm.xz）")
     ap.add_argument("--png", action="store_true", help="用 Chrome 無頭模式另存 PNG")
+    ap.add_argument("--ron", help="另外輸出遊戲讀的 OSM 衍生資料檔（.ron）")
     args = ap.parse_args()
+    if args.snapshot and not args.snapshot.endswith(".xz"):
+        ap.error("--snapshot 寫出的是 xz 壓縮檔，檔名要以 .xz 結尾")
     os.makedirs(args.out, exist_ok=True)
     osm = args.osm
     if not osm:
         osm = os.path.join(args.out, "ximending.osm")
-        req = urllib.request.Request(OSM_URL.format(*OSM_BBOX), headers={"User-Agent": "formosa-map-research/1.0"})
+        req = urllib.request.Request(OSM_URL.format(*OSM_BBOX), headers={"User-Agent": "map-research-script/1.0"})
         with urllib.request.urlopen(req, timeout=120) as r, open(osm, "wb") as f:
             f.write(r.read())
+    if args.snapshot:
+        write_snapshot(osm, args.snapshot)
+        # 之後都從存下來的快照算：資料檔記的來源、算出來的結果，和快照是同一份
+        osm = args.snapshot
     meta, pois, ways, buildings, signals = load_osm(osm)
     layout, stats, game = build_layout(meta, pois, ways, buildings, signals)
     with open(os.path.join(args.out, "ximending_layout.json"), "w", encoding="utf-8") as f:
@@ -638,6 +749,9 @@ def main():
             f.write(svg)
         if args.png:
             to_png(path, size)
+    if args.ron:
+        with open(args.ron, "w", encoding="utf-8") as f:
+            f.write(ron_text(layout))
     b = layout["bounds"]
     print(f"資料：{meta['file']}（{meta['generator']}），最新編輯 {meta['latest_edit']}")
     print(f"範圍 X {b['min_x']:.1f}〜{b['max_x']:.1f}、Z {b['min_z']:.1f}〜{b['max_z']:.1f}（{b['max_x'] - b['min_x']:.0f}×{b['max_z'] - b['min_z']:.0f} m）")

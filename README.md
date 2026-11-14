@@ -180,6 +180,8 @@ Copyright &copy; 2024-2026 Neal Chen. All Rights Reserved.
 
 例外：`assets/fonts/NotoSansTC-Medium.otf`（© 2014-2021 Adobe；Noto 為 Google 商標）依 SIL Open Font License 1.1 授權，全文見 `assets/fonts/NotoSansTC-OFL.txt`，不適用本專有授權。
 
+地圖資料 © OpenStreetMap contributors：`assets/levels/ximending_osm.ron`（街道、號誌、地標輪廓，由 `tools/map/ximending_osm.py` 從 OpenStreetMap 換算）與 `tools/map/data/` 裡的下載快照依 [Open Database License (ODbL) 1.0](https://www.openstreetmap.org/copyright) 提供，不適用本專有授權。
+
 ---
 
 <div align="center">

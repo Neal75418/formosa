@@ -1,0 +1,57 @@
+// 西門町地圖：OpenStreetMap 衍生的幾何資料。由 tools/map/ximending_osm.py 產生，不要手改
+// 地圖資料 © OpenStreetMap contributors（ODbL），https://www.openstreetmap.org/copyright
+// 來源快照：ximending-2026-11-14.osm.xz（最新編輯 node 2026-11-10T04:56:22Z、way 2026-11-08T08:08:28Z、relation 2026-11-13T23:28:34Z）
+// 換算：整張圖轉正 14.2°、街廓長度壓到 0.6 倍、路寬不壓；原點＝漢中街中心 × 峨嵋街中心
+// 座標：+X 東、+Z 南，單位公尺
+(
+    // 可活動範圍
+    bounds: (min_x: -321.5, max_x: 169.1, min_z: -178.9, max_z: 134.6),
+    // 路網：at 是中線位置（南北向是 X、東西向是 Z），from／to 是沿路方向的起訖；路寬是兩側建築立面之間的距離。
+    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）
+    roads: [
+        (street: "康定路", axis: NorthSouth, at: -289.7, width: 15.5, from: -178.9, to: 134.6, kind: Asphalt),
+        (street: "昆明街", axis: NorthSouth, at: -145.7, width: 12.5, from: -178.9, to: 134.6, kind: Asphalt),
+        (street: "西寧南路", axis: NorthSouth, at: -68.1, width: 17.0, from: -178.9, to: -154.9, kind: Asphalt),
+        (street: "西寧南路", axis: NorthSouth, at: -68.1, width: 17.0, from: -139.9, to: 134.6, kind: Asphalt),
+        (street: "漢中街", axis: NorthSouth, at: 0.0, width: 11.5, from: -178.9, to: -154.9, kind: Asphalt),
+        (street: "漢中街", axis: NorthSouth, at: 0.0, width: 11.5, from: -139.9, to: -6.5, kind: Pedestrian),
+        (street: "中華路", axis: NorthSouth, at: 102.8, width: 78.5, from: -178.9, to: 134.6, kind: Asphalt),
+        (street: "漢口街", axis: EastWest, at: -147.4, width: 15.0, from: -321.5, to: 169.1, kind: Asphalt),
+        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: -321.5, to: -297.45, kind: Asphalt),
+        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: -281.95, to: 63.55, kind: Pedestrian),
+        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: 142.05, to: 169.1, kind: Asphalt),
+        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 13.0, from: -321.5, to: -76.6, kind: Asphalt),
+        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 13.0, from: -59.6, to: 63.55, kind: Pedestrian),
+        (street: "成都路", axis: EastWest, at: 69.6, width: 15.5, from: -321.5, to: 35.6, kind: Asphalt),
+        (street: "成都路", axis: EastWest, at: 69.6, width: 15.5, from: 35.6, to: 169.1, kind: Asphalt),
+    ],
+    // 有號誌的路口：兩條路名（南北向, 東西向）
+    signal_junctions: [
+        ("中華路", "成都路"),
+        ("中華路", "武昌街"),
+        ("中華路", "漢口街"),
+        ("康定路", "峨嵋街"),
+        ("康定路", "成都路"),
+        ("康定路", "武昌街"),
+        ("康定路", "漢口街"),
+        ("昆明街", "峨嵋街"),
+        ("昆明街", "成都路"),
+        ("昆明街", "漢口街"),
+        ("漢中街", "漢口街"),
+        ("西寧南路", "峨嵋街"),
+        ("西寧南路", "成都路"),
+        ("西寧南路", "漢口街"),
+    ],
+    // 地標的輪廓：外接矩形與 OSM 標的樓層數（沒標是 None）
+    landmarks: [
+        (name: "西門紅樓", rect: (min_x: -50.0, max_x: 9.6, min_z: 92.9, max_z: 121.6), levels: Some(2)),
+        (name: "台北天后宮", rect: (min_x: -49.1, max_x: -40.3, min_z: 34.1, max_z: 50.0), levels: None),
+        (name: "萬年大樓", rect: (min_x: -100.1, max_x: -76.8, min_z: 7.2, max_z: 27.9), levels: Some(10)),
+        (name: "誠品生活", rect: (min_x: -137.3, max_x: -107.0, min_z: 3.1, max_z: 26.7), levels: Some(8)),
+        (name: "獅子林", rect: (min_x: -103.4, max_x: -75.4, min_z: -140.0, max_z: -87.8), levels: Some(10)),
+        (name: "電影公園", rect: (min_x: -284.1, max_x: -245.1, min_z: -72.7, max_z: -10.1), levels: None),
+        (name: "in89", rect: (min_x: -247.5, max_x: -232.3, min_z: -110.7, max_z: -87.1), levels: None),
+        (name: "西門町派出所", rect: (min_x: -317.5, max_x: -305.8, min_z: -53.7, max_z: -35.7), levels: Some(7)),
+        (name: "峨嵋停車場", rect: (min_x: -138.9, max_x: -94.6, min_z: -32.3, max_z: -4.7), levels: Some(6)),
+    ],
+)

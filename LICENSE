@@ -22,5 +22,8 @@ own licenses:
 - assets/fonts/NotoSansTC-Medium.otf: Copyright 2014-2021 Adobe; Noto is a
   trademark of Google Inc. Licensed under the SIL Open Font License,
   Version 1.1. See assets/fonts/NotoSansTC-OFL.txt.
+- assets/levels/ximending_osm.ron and tools/map/data/*.osm.xz: map data
+  (c) OpenStreetMap contributors, made available under the Open Database
+  License (ODbL) 1.0. See https://www.openstreetmap.org/copyright.
 
 For licensing inquiries: nealchen.tw@gmail.com

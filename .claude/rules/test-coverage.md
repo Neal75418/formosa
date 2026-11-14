@@ -36,7 +36,7 @@ cargo test -- --list 2>/dev/null | grep ': test$' | awk -F'::' '{print $1"::"$2}
 | world/buildings    | 外牆貼圖與 mip 鏈、色盤、UV 投影、外牆套用系統、generic 外型、一般建築共用材質與 mesh、每個材質一個亮燈控制者 |
 | core/spatial_hash  | 插入、查詢、邊界                 |
 | environment        | 可破壞物件、碎片池                |
-| world/setup        | 月亮不吃距離霧且可淡出、地面邊緣被霧蓋住   |
+| world/setup        | 月亮不吃距離霧且可淡出、地面邊緣被霧蓋住、路面貼圖重複取樣（真的載入貼圖檔） |
 | world/characters   | 掩體點（建築牆角、路邊物件旁、路口轉角） |
 
 **覆蓋率目標**：

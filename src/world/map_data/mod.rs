@@ -4,8 +4,10 @@
 //! - `layout`：檢查、解析、查詢
 //! - `geometry`：從邊界與路網推算位置的規則
 //! - `placement`：沿路排點、判斷建築正面的規則
+//! - `blocks`：一般建築怎麼擺（有輪廓的當錨點、其餘臨街面用街屋補滿）
 //! - `props`：西門町街道上的東西（路燈、看板、路邊的車……）放哪裡
 
+mod blocks;
 mod file;
 mod geometry;
 mod layout;
@@ -13,6 +15,8 @@ mod placement;
 mod props;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_buildings;
 #[cfg(test)]
 mod tests_geometry;
 #[cfg(test)]

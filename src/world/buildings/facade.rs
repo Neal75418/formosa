@@ -56,6 +56,19 @@ pub fn name_hash(name: &str) -> u32 {
     })
 }
 
+/// 同一個名稱要抽好幾樣互不相干的東西（面寬、進深、樓層……）時用：名稱和用途一起雜湊、
+/// 再把位元打散（murmur3 的收尾步驟），回傳 0 到 choices − 1。
+/// 直接對 [`name_hash`] 取不同的位元或餘數的話，抽出來的東西會互相綁在一起
+pub fn hash_pick(name: &str, purpose: &str, choices: u32) -> u32 {
+    let mut h = name_hash(name) ^ name_hash(purpose).rotate_left(16);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h % choices
+}
+
 /// 依店名從色盤挑牆面顏色
 pub fn facade_palette_color(name: &str) -> Color {
     FACADE_PALETTE[(name_hash(name) % FACADE_PALETTE.len() as u32) as usize]
@@ -240,7 +253,7 @@ fn facade_image(data: Vec<u8>) -> Image {
 }
 
 /// 依外牆投影規則重寫 mesh 的 UV（座標用 mesh 本身的區域座標）
-fn apply_facade_uvs(mesh: &mut Mesh) {
+pub(super) fn apply_facade_uvs(mesh: &mut Mesh) {
     let Some(positions) = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(VertexAttributeValues::as_float3)

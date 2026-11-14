@@ -381,13 +381,17 @@ def build_layout(meta, pois, ways, buildings, signals):
     stats = compute_stats(buildings, ns3, ew3, segments)
     # 錨點候選：邊界內的輪廓，外接矩形兩邊往下取 3 m 倍數後都 ≥ 6 m（裁路前的上限；更窄的交給沿街補滿）
     inside, kept = 0, 0
-    for _, pts in buildings:
+    outlines = []
+    for tags, pts in buildings:
         g = [game(q) for q in pts]
         xs, zs = [q[0] for q in g], [q[1] for q in g]
         if gx0 <= min(xs) and max(xs) <= gx1 and gz0 <= min(zs) and max(zs) <= gz1:
             inside += 1
             w, d = (max(xs) - min(xs)) // 3 * 3, (max(zs) - min(zs)) // 3 * 3
             kept += w >= 6 and d >= 6
+            outlines.append({"id": tags["@id"], "rect": [min(xs), max(xs), min(zs), max(zs)], "levels": tags.get("building:levels")})
+    # 同一個多邊形關聯可能有好幾個外環：id 相同時依位置排，輸出順序每次都一樣
+    layout["buildings"] = sorted(outlines, key=lambda o: (o["id"][0], int(o["id"][1:]), o["rect"]))
     stats["anchor_outlines_in_bounds"] = inside
     stats["anchor_candidates"] = kept
     stats["street_measure"] = {n: {k: m[k] for k in ("samples", "p10", "p25", "p50")} for n, m in measured.items()}
@@ -652,6 +656,15 @@ def ron_rect(x0, x1, z0, z1):
     return f"(min_x: {ron_num(x0)}, max_x: {ron_num(x1)}, min_z: {ron_num(z0)}, max_z: {ron_num(z1)})"
 
 
+def ron_levels(value):
+    """OSM 的 building:levels：是正整數才輸出，其他（沒標、小數、"4;5" 這類）當成沒標"""
+    try:
+        levels = float(value)
+    except (TypeError, ValueError):
+        return "None"
+    return f"Some({int(levels)})" if levels >= 1 and levels == int(levels) else "None"
+
+
 def ron_text(layout):
     """遊戲讀的 OSM 衍生資料檔：只做座標換算，不做篩選、裁切（那些規則在遊戲程式裡，有測試）"""
     src = layout["source"]
@@ -689,6 +702,14 @@ def ron_text(layout):
             continue
         levels = f"Some({int(float(lm['levels']))})" if lm["levels"] else "None"
         out.append(f'        (name: "{name}", rect: {ron_rect(*lm["rect"])}, levels: {levels}),')
+    out += [
+        "    ],",
+        "    // 邊界內每一個 OSM 建築輪廓：id 是 OSM 的 way（w）或 relation（r）編號，rect 是外接矩形，",
+        "    // levels 是標的樓層數（沒標或不是整數是 None）。地標的輪廓也在裡面",
+        "    buildings: [",
+    ]
+    for b in layout["buildings"]:
+        out.append(f'        (id: "{b["id"]}", rect: {ron_rect(*b["rect"])}, levels: {ron_levels(b["levels"])}),')
     out += ["    ],", ")", ""]
     return "\n".join(out)
 

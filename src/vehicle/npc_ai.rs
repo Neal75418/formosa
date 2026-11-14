@@ -7,10 +7,8 @@ use super::vehicle_physics::{
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::core::math::rapier_real_to_f32;
-use crate::core::{
-    WeatherState, COLLISION_GROUP_CHARACTER, COLLISION_GROUP_STATIC, COLLISION_GROUP_VEHICLE,
-};
-use crate::world::MapBounds;
+use crate::core::{WeatherState, COLLISION_GROUP_CHARACTER, COLLISION_GROUP_VEHICLE};
+use crate::world::{Building, MapBounds};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{Real as RapierReal, *};
 
@@ -34,7 +32,7 @@ struct ObstacleHit {
 fn check_obstacle(
     vehicle_transform: &Transform,
     vehicle_entity: Entity,
-    _vehicle_type: &VehicleType,
+    buildings: &Query<(), With<Building>>,
     rapier_context: &ReadRapierContext,
     config: &NpcDrivingConfig,
 ) -> Option<ObstacleHit> {
@@ -45,15 +43,18 @@ fn check_obstacle(
         + Vec3::new(0.0, config.obstacle_check_height, 0.0)
         + vehicle_forward * config.ray_forward_offset;
 
-    // 主射線（前方）
+    // 射線只偵測車和人，不看靜態的東西和建築：車照路線開，轉彎時射線會掃到路邊的牆，
+    // 而煞車狀態不會自己解除，一煞就永遠停在那裡。建築沒設碰撞群組（預設屬於所有群組），要另外排除
     let max_toi = config.obstacle_max_distance;
     let solid = true;
+    let not_a_building = |entity: Entity| !buildings.contains(entity);
     let groups = QueryFilter::new()
         .groups(CollisionGroups::new(
             COLLISION_GROUP_VEHICLE,
-            COLLISION_GROUP_VEHICLE | COLLISION_GROUP_CHARACTER | COLLISION_GROUP_STATIC,
+            COLLISION_GROUP_VEHICLE | COLLISION_GROUP_CHARACTER,
         ))
-        .exclude_collider(vehicle_entity);
+        .exclude_collider(vehicle_entity)
+        .predicate(&not_a_building);
 
     if let Some((_entity, toi)) = rapier.cast_ray(
         ray_origin,
@@ -68,13 +69,7 @@ fn check_obstacle(
         });
     }
 
-    // 側向射線（避免路邊擦撞）— 只偵測車輛和行人，不碰建築/牆壁
-    let side_groups = QueryFilter::new()
-        .groups(CollisionGroups::new(
-            COLLISION_GROUP_VEHICLE,
-            COLLISION_GROUP_VEHICLE | COLLISION_GROUP_CHARACTER,
-        ))
-        .exclude_collider(vehicle_entity);
+    // 側向射線（避免路邊擦撞）
     let side_offset = 0.8;
     for side in [-1.0, 1.0] {
         let side_origin = ray_origin + vehicle_transform.right().as_vec3() * side * side_offset;
@@ -87,7 +82,7 @@ fn check_obstacle(
             ray_dir,
             config.obstacle_side_max_distance as RapierReal,
             solid,
-            side_groups,
+            groups,
         ) {
             let distance = rapier_real_to_f32(toi);
             if distance <= config.obstacle_side_brake_distance {
@@ -110,17 +105,13 @@ fn update_npc_state_from_obstacle(
     vehicle: &Vehicle,
     input: &mut VehicleInput,
     vehicle_entity: Entity,
+    buildings: &Query<(), With<Building>>,
     rapier_context: &ReadRapierContext,
     dt: f32,
     config: &NpcDrivingConfig,
 ) {
-    if let Some(hit) = check_obstacle(
-        transform,
-        vehicle_entity,
-        &vehicle.vehicle_type,
-        rapier_context,
-        config,
-    ) {
+    if let Some(hit) = check_obstacle(transform, vehicle_entity, buildings, rapier_context, config)
+    {
         npc.stuck_timer += dt; // 只在有障礙物時累加
         let (new_state, reset_timer) =
             determine_npc_reaction(hit, vehicle.current_speed, npc.stuck_timer, config);
@@ -314,6 +305,7 @@ pub fn npc_vehicle_ai(
         &mut NpcVehicle,
     )>,
     traffic_light_query: Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
+    buildings: Query<(), With<Building>>,
     config: Res<VehicleConfig>,
 ) {
     let dt = time.delta_secs();
@@ -332,6 +324,7 @@ pub fn npc_vehicle_ai(
                 &vehicle,
                 &mut input,
                 entity,
+                &buildings,
                 &rapier_context,
                 dt,
                 &config.npc,

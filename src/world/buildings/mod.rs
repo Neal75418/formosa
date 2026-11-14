@@ -7,12 +7,14 @@ mod entertainment;
 mod facade;
 mod generic;
 mod services;
+mod street;
 
 pub use commercial::*;
 pub use entertainment::*;
 pub use facade::*;
 pub use generic::*;
 pub use services::*;
+pub use street::*;
 
 use crate::world::{Building, BuildingType};
 use bevy::prelude::*;

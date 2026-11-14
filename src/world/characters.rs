@@ -465,12 +465,15 @@ fn spawn_cover_batch(
 
 /// 掩體點離牆角、路邊物件的距離
 const COVER_OFFSET: f32 = 1.0;
+/// 掩體點離別的建築的牆線不到這個距離，就算貼著它
+const COVER_TOUCH: f32 = 0.05;
 /// 路口轉角的掩體點離兩側立面線的距離
 const CORNER_COVER_INSET: f32 = 1.0;
 /// 有轉角掩體點的路口：徒步區的兩個主要路口
 const CORNER_COVER_JUNCTIONS: [(&str, &str); 2] = [("漢中街", "峨嵋街"), ("漢中街", "武昌街")];
 
-/// 建築正面兩個牆角旁的掩體點 (x, z, 掩護方向)：站在牆角外側，朝街上
+/// 地標正面牆角旁的掩體點 (x, z, 掩護方向)：站在牆角外側，朝街上。
+/// 那個位置落在別的建築範圍裡（含貼著它的牆線，容差 `COVER_TOUCH`）時，牆角被接住了、沒有地方可躲，不設
 pub(crate) fn building_corner_covers(layout: &MapLayout) -> Vec<(f32, f32, Vec3)> {
     layout
         .buildings
@@ -481,11 +484,20 @@ pub(crate) fn building_corner_covers(layout: &MapLayout) -> Vec<(f32, f32, Vec3)
             // 正面沿牆方向的半長
             let half = (building.rect().half_size() * along).length();
             let front = building.front_point(0.0);
-            [-1.0, 1.0].map(|k: f32| {
-                let p = front + along * (k * (half + COVER_OFFSET));
-                (p.x, p.y, Vec3::new(outward.x, 0.0, outward.y))
-            })
+            [-1.0, 1.0].map(|k: f32| front + along * (k * (half + COVER_OFFSET)))
         })
+        .zip(
+            layout
+                .buildings
+                .iter()
+                .flat_map(|building| [building.facing.outward(); 2]),
+        )
+        .filter(|(p, _)| {
+            !layout
+                .solid_buildings()
+                .any(|b| b.rect().inflate(COVER_TOUCH).contains(*p))
+        })
+        .map(|(p, outward)| (p.x, p.y, Vec3::new(outward.x, 0.0, outward.y)))
         .collect()
 }
 
@@ -579,26 +591,65 @@ mod tests {
     }
 
     #[test]
-    fn building_covers_flank_the_front_wall() {
-        // 每棟兩個：正面那面牆的兩端再往外 1 m，朝街上
+    fn a_corner_with_a_wall_right_beside_it_gets_no_cover() {
+        // 萬年大樓北端的掩體點在東牆的延長線上、牆角往北 1 m。在它西邊蓋一棟建築：
+        // 東牆離掩體點只有 2 cm 時算貼著，牆角被接住、不設；離 10 cm 就還有地方躲
+        let (x, z, _) = *building_corner_covers(&ximending_layout())
+            .iter()
+            .find(|cover| close(**cover, (-76.8, 6.2, Vec3::X)))
+            .expect("萬年大樓北端有掩體點");
+        for (gap, kept) in [(0.02, false), (0.1, true)] {
+            let mut layout = ximending_layout();
+            let size = Vec3::new(6.0, 14.0, 4.0);
+            layout.street_buildings.push(crate::world::PlacedBuilding {
+                name: "隔壁".to_string(),
+                pos: Vec3::new(x - gap - size.x / 2.0, size.y / 2.0, z - 1.0),
+                size,
+                facing: crate::world::Side::North,
+            });
+            let covers = building_corner_covers(&layout);
+            assert_eq!(
+                covers.iter().any(|cover| close(*cover, (x, z, Vec3::X))),
+                kept,
+                "隔壁的牆離 {gap} m"
+            );
+        }
+    }
+
+    #[test]
+    fn building_covers_flank_the_front_wall_where_the_corner_is_exposed() {
+        // 地標正面那面牆的兩端再往外 1 m、朝街上；牆角旁邊被別的建築接住的那一端沒有
         let layout = ximending_layout();
         let covers = building_corner_covers(&layout);
-        assert_eq!(covers.len(), layout.buildings.len() * 2);
-        // 萬年大樓朝東：東牆 X −76.8，牆從 Z 7.2 到 27.9
-        let wannian = layout
-            .buildings
-            .iter()
-            .position(|b| b.name == "萬年大樓")
-            .expect("有萬年大樓");
+        // 8 棟地標 16 個牆角裡，被接住的有 5 個：紅樓西端、in87 影城兩端、派出所兩端
+        assert_eq!(covers.len(), 11, "{covers:?}");
+        // 萬年大樓朝東：東牆 X −76.8，牆從 Z 7.2 到 27.9。北端外面是峨嵋街，牆角露在外面
         assert!(
-            close(covers[wannian * 2], (-76.8, 6.2, Vec3::X)),
-            "{:?}",
-            covers[wannian * 2]
+            covers
+                .iter()
+                .any(|cover| close(*cover, (-76.8, 6.2, Vec3::X))),
+            "{covers:?}"
+        );
+        for (x, z, _) in &covers {
+            // 掩體點不能落在任何建築的範圍裡：是的話那個牆角被接住了
+            let neighbour = layout
+                .solid_buildings()
+                .find(|b| b.rect().contains(Vec2::new(*x, *z)))
+                .map(|b| b.name.as_str());
+            assert_eq!(neighbour, None, "({x}, {z}) 的牆角被擋住了");
+        }
+        // 西門紅樓朝北（北牆 Z 92.9，牆從 X −50 到 9.6）：西端接著別的建築、不設；東端露在外面、有
+        assert!(
+            !covers
+                .iter()
+                .any(|cover| close(*cover, (-51.0, 92.9, Vec3::NEG_Z))),
+            "{covers:?}"
         );
         assert!(
-            close(covers[wannian * 2 + 1], (-76.8, 28.9, Vec3::X)),
-            "{:?}",
-            covers[wannian * 2 + 1]
+            covers
+                .iter()
+                .any(|cover| close(*cover, (10.6, 92.9, Vec3::NEG_Z))),
+            "{covers:?}"
         );
     }
 

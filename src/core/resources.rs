@@ -126,6 +126,10 @@ pub const VEHICLE_COLLISION_GROUPS: CollisionGroups = CollisionGroups::new(
         .union(COLLISION_GROUP_STATIC),
 );
 
+/// 警車的碰撞設定：屬於車輛群組（NPC 車的避障射線、視線判斷都把它當車），和所有東西碰撞
+pub const POLICE_CAR_COLLISION_GROUPS: CollisionGroups =
+    CollisionGroups::new(COLLISION_GROUP_VEHICLE, Group::ALL);
+
 /// 敵人死後屍體的碰撞設定：屬於屍體群組，只和角色群組的成員碰撞
 /// （沒設群組的碰撞體預設屬於所有群組，地面也算；會穿過靜態物體和車輛群組）
 pub const ENEMY_CORPSE_COLLISION_GROUPS: CollisionGroups =

@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use super::blocks::{fill_frontages, kept_clear_around, place_anchors};
 use super::file::{
     FootprintSpec, LandmarkSpec, MapFile, OsmFile, RectSpec, RoadAxis, RoadKind, RoadSegmentSpec,
     RouteSpec,
@@ -49,6 +50,14 @@ pub struct NpcRoute {
     pub points: Vec<Vec3>,
 }
 
+/// 一個建築輪廓（已通過讀檔檢查）：x 是世界 X、y 是世界 Z
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildingOutline {
+    pub id: String,
+    pub rect: Rect,
+    pub levels: Option<u32>,
+}
+
 /// 擺好位置的建築：中心與 (寬, 高, 深)；寬沿 X、深沿 Z
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedBuilding {
@@ -79,7 +88,12 @@ pub struct MapLayout {
     pub signals: Vec<Junction>,
     /// NPC 車路線
     pub routes: Vec<NpcRoute>,
+    /// 地標：有名字、各有造型的那幾棟
     pub buildings: Vec<PlacedBuilding>,
+    /// 一般建築：錨點（有輪廓的）在前，沿街補滿的街屋在後；名稱是建地的編號
+    pub street_buildings: Vec<PlacedBuilding>,
+    /// 資料檔裡每一個建築輪廓，順序同資料檔
+    pub outlines: Vec<BuildingOutline>,
     /// 資料檔裡每一個輪廓裁掉壓到路的部分後的範圍（名稱, 矩形）：蓋成建築的、留作公園的都在
     footprints: Vec<(String, Rect)>,
 }
@@ -92,6 +106,7 @@ impl MapLayout {
         let bounds_ok = check_bounds_and_spawn(osm, own, &mut errors);
         check_segments(osm, bounds_ok, &mut errors);
         check_footprints(osm, &mut errors);
+        check_outlines(osm, bounds_ok, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -99,11 +114,11 @@ impl MapLayout {
         layout.signals = layout.resolve_junctions("號誌", &osm.signal_junctions, &mut errors);
         layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
         layout.buildings = layout.resolve_landmarks(&osm.landmarks, &own.landmarks, &mut errors);
-        if errors.is_empty() {
-            Ok(layout)
-        } else {
-            Err(errors)
+        if !errors.is_empty() {
+            return Err(errors);
         }
+        layout.street_buildings = layout.place_street_buildings();
+        Ok(layout)
     }
 
     /// 不需要查路名的部分：地面、邊界牆、A* 網格都由邊界推算
@@ -128,6 +143,16 @@ impl MapLayout {
             signals: Vec::new(),
             routes: Vec::new(),
             buildings: Vec::new(),
+            street_buildings: Vec::new(),
+            outlines: osm
+                .buildings
+                .iter()
+                .map(|o| BuildingOutline {
+                    id: o.id.clone(),
+                    rect: Rect::new(o.rect.min_x, o.rect.min_z, o.rect.max_x, o.rect.max_z),
+                    levels: o.levels,
+                })
+                .collect(),
             footprints: osm
                 .landmarks
                 .iter()
@@ -303,6 +328,40 @@ impl MapLayout {
             });
         }
         routes
+    }
+
+    /// 一般建築：地標與公園的輪廓、每棟地標的後巷與前庭先保留，夠大的建築輪廓擺成錨點，
+    /// 其餘的臨街面用街屋補滿
+    fn place_street_buildings(&self) -> Vec<PlacedBuilding> {
+        let mut taken: Vec<Rect> = self.footprints.iter().map(|(_, rect)| *rect).collect();
+        taken.extend(
+            self.buildings.iter().map(|landmark| {
+                kept_clear_around(landmark.rect(), landmark.facing, &self.segments)
+            }),
+        );
+        let anchors = place_anchors(&self.outlines, &self.segments, &taken);
+        taken.extend(anchors.iter().map(|lot| lot.rect));
+        let houses = fill_frontages(&self.segments, self.pedestrian_area(), &taken);
+        anchors
+            .into_iter()
+            .chain(houses)
+            .map(|lot| {
+                #[allow(clippy::cast_precision_loss)]
+                let height = lot.floors as f32 * FLOOR_HEIGHT;
+                let center = lot.rect.center();
+                PlacedBuilding {
+                    name: lot.id,
+                    pos: Vec3::new(center.x, height / 2.0, center.y),
+                    size: Vec3::new(lot.rect.width(), height, lot.rect.height()),
+                    facing: lot.facing,
+                }
+            })
+            .collect()
+    }
+
+    /// 所有實心的建築：地標與一般建築
+    pub fn solid_buildings(&self) -> impl Iterator<Item = &PlacedBuilding> {
+        self.buildings.iter().chain(&self.street_buildings)
     }
 
     /// 依名稱取輪廓的範圍，已裁掉壓到路的部分（名稱寫在程式裡，打錯字時在這裡 panic）
@@ -497,6 +556,30 @@ fn check_footprints(osm: &OsmFile, errors: &mut Vec<MapError>) {
             .position(|f| f.name == footprint.name)
         {
             errors.push(MapError(format!("{tag}：和 #{first} 同名")));
+        }
+    }
+}
+
+/// 建築輪廓：要有編號、矩形要有效、要在邊界內（邊界本身無效時不檢查最後一項）
+fn check_outlines(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
+    let b = osm.bounds;
+    for (i, outline) in osm.buildings.iter().enumerate() {
+        let tag = format!("建築輪廓 #{i}（{}）", outline.id);
+        let r = outline.rect;
+        if outline.id.is_empty() {
+            errors.push(MapError(format!("{tag}：沒有 id")));
+        }
+        if !is_proper_rect(r) {
+            errors.push(MapError(format!(
+                "{tag}：min 必須小於 max，四個值都要是有限數（{r:?}）"
+            )));
+        } else if bounds_ok
+            && !(r.min_x >= b.min_x
+                && r.max_x <= b.max_x
+                && r.min_z >= b.min_z
+                && r.max_z <= b.max_z)
+        {
+            errors.push(MapError(format!("{tag}：超出邊界（{r:?}）")));
         }
     }
 }

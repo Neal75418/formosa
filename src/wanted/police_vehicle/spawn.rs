@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
-use crate::core::GameState;
+use crate::core::{GameState, POLICE_CAR_COLLISION_GROUPS};
 use crate::player::Player;
 use crate::vehicle::{VehicleHealth, VehicleId, VehicleModifications, VehiclePreset};
 use crate::wanted::WantedLevel;
@@ -134,10 +134,7 @@ fn spawn_police_car(
             // 物理組件
             RigidBody::Dynamic,
             Collider::cuboid(1.0, 0.5, 2.25),
-            CollisionGroups::new(
-                Group::GROUP_3, // 車輛群組
-                Group::ALL,
-            ),
+            POLICE_CAR_COLLISION_GROUPS,
             Velocity::default(),
             ExternalForce::default(),
         ))
@@ -274,14 +271,16 @@ mod tests {
                 .expect("跑得起來");
             let mut cars = app
                 .world_mut()
-                .query_filtered::<(Entity, &Transform), With<PoliceCar>>();
-            let spawned: Vec<(Entity, Vec3)> = cars
+                .query_filtered::<(Entity, &Transform, &CollisionGroups), With<PoliceCar>>();
+            let spawned: Vec<(Entity, Vec3, CollisionGroups)> = cars
                 .iter(app.world())
-                .map(|(entity, transform)| (entity, transform.translation))
+                .map(|(entity, transform, groups)| (entity, transform.translation, *groups))
                 .collect();
             assert_eq!(spawned.len(), 1);
-            let (car, pos) = spawned[0];
+            let (car, pos, groups) = spawned[0];
             assert!(pos.with_y(0.0).dot(ahead) <= 1e-3, "警車生在 {pos}");
+            // 警車要屬於車輛群組：NPC 車的避障射線只看車和人
+            assert_eq!(groups.memberships, crate::core::COLLISION_GROUP_VEHICLE);
             app.world_mut().entity_mut(car).despawn();
         }
     }

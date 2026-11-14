@@ -33,7 +33,7 @@ graph TD
     end
 
     subgraph L2["<b>World</b>"]
-        world["world — 西門町 · 建築 · 天氣 · 隨機事件<br><small>37 個檔案</small>"]
+        world["world — 西門町 · 建築 · 天氣 · 隨機事件<br><small>40 個檔案</small>"]
     end
 
     subgraph L1["<b>Core</b>"]

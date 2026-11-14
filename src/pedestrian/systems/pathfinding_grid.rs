@@ -76,7 +76,7 @@ pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
         let road = segment_rect(seg);
         mark_rect_walkable(&mut grid, road.min.x, road.max.x, road.min.y, road.max.y);
     }
-    for building in &layout.buildings {
+    for building in layout.solid_buildings() {
         block_cells_centered_in(&mut grid, building.rect());
     }
     commands.insert_resource(grid);

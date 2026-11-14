@@ -2,14 +2,16 @@
 
 use bevy::prelude::*;
 
-use crate::world::buildings::spawn_rich_building;
+use crate::world::buildings::{spawn_rich_building, spawn_street_buildings, FacadeTextures};
 use crate::world::{neon_sign_placement, spawn_neon_sign, MapLayout, NeonSign};
 
-/// 地標建築生成：地圖資料裡蓋出來的每一棟（重疊在讀檔時就報錯，這裡不會少蓋）
+/// 建築生成：地圖資料裡的每一棟地標（各有造型），以及錨點與街屋（方塊加外牆貼圖）。
+/// 重疊在讀檔、擺放時就處理掉了，這裡不會少蓋
 pub(super) fn setup_buildings(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
+    facade_textures: &FacadeTextures,
     layout: &MapLayout,
 ) {
     for b in &layout.buildings {
@@ -17,7 +19,18 @@ pub(super) fn setup_buildings(
             commands, meshes, materials, b.pos, b.size.x, b.size.y, b.size.z, &b.name,
         );
     }
-    info!("🏢 已新增 {} 棟建築", layout.buildings.len());
+    spawn_street_buildings(
+        commands,
+        meshes,
+        materials,
+        facade_textures,
+        &layout.street_buildings,
+    );
+    info!(
+        "🏢 已新增 {} 棟地標、{} 棟一般建築",
+        layout.buildings.len(),
+        layout.street_buildings.len()
+    );
 }
 
 /// 霓虹燈招牌生成：掛在地標正面

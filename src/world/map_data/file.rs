@@ -23,6 +23,8 @@ pub struct OsmFile {
     pub signal_junctions: Vec<(String, String)>,
     /// 地標的輪廓
     pub landmarks: Vec<FootprintSpec>,
+    /// 邊界內每一個建築輪廓（地標的也在裡面）
+    pub buildings: Vec<OutlineSpec>,
 }
 
 /// 自創內容
@@ -83,6 +85,16 @@ pub struct RoadSegmentSpec {
 #[serde(deny_unknown_fields)]
 pub struct FootprintSpec {
     pub name: String,
+    pub rect: RectSpec,
+    pub levels: Option<u32>,
+}
+
+/// 一個建築輪廓：OpenStreetMap 的編號（way 是 `w…`、relation 是 `r…`；一個 relation 有好幾個外環時
+/// 編號會重複）、外接矩形、標的樓層數（沒標是 `None`）
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineSpec {
+    pub id: String,
     pub rect: RectSpec,
     pub levels: Option<u32>,
 }

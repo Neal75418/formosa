@@ -1,6 +1,7 @@
 //! NPC 車 AI 的測試：轉向、巡航速度上限、開場的每台車繞自己的路線
 
 use super::*;
+use crate::core::COLLISION_GROUP_STATIC;
 use crate::vehicle::{NpcVehicle, VehiclePreset};
 use crate::world::{segment_rect, MapLayout, NpcRoute, RoadAxis, RoadKind, Street, SIDEWALK_WIDTH};
 use std::f32::consts::PI;
@@ -524,6 +525,7 @@ fn traffic_app() -> App {
     app.init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<Image>()
+        .init_resource::<crate::world::FacadeTextures>()
         .init_resource::<WeatherState>()
         .init_resource::<VehicleConfig>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
@@ -631,37 +633,65 @@ fn npc_traffic_keeps_moving_and_stays_on_the_road_with_signals_and_other_cars() 
     assert!(frames_at_a_red_light > 0, "沒有車等過紅燈");
 }
 
-#[test]
-fn npc_car_stops_short_of_a_wall_across_its_road() {
+/// 中華路那台從成都路口往北開（它的車道離號誌太遠，不會被紅燈攔下）；在它前面 100 m 橫一個 30 m 寬、
+/// 繞不過去的方塊，另外掛上 extra。跑半分鐘，回傳車身中心離方塊（朝南那一面）最近幾公尺
+fn closest_approach_to_a_block_across_the_road(extra: impl Bundle) -> f32 {
     let mut app = traffic_app();
     let layout = crate::world::ximending_layout();
-    // 中華路那台從成都路口往北開（它的車道離號誌太遠，不會被紅燈攔下）；
-    // 在它前面 100 m 橫一道 30 m 寬的牆，寬到繞不過去
     let route = &layout.route("中華路").points;
     let car = traffic_cars(&mut app, &layout)
         .into_iter()
         .find(|(name, _)| *name == "中華路")
         .unwrap()
         .1;
-    let wall = route[0] + Vec3::NEG_Z * 100.0;
+    let block = route[0] + Vec3::NEG_Z * 100.0;
     app.world_mut().spawn((
-        Transform::from_translation(wall + Vec3::Y),
+        Transform::from_translation(block + Vec3::Y),
         RigidBody::Fixed,
         Collider::cuboid(15.0, 1.0, 0.5),
-        CollisionGroups::new(COLLISION_GROUP_STATIC, Group::ALL),
+        extra,
     ));
-    // 車身中心離牆面（朝南那一面）最近幾公尺
     let mut closest = f32::INFINITY;
-    // 半分鐘
     for _ in 0..60 * 30 {
         app.update();
         let pos = app.world().get::<Transform>(car).unwrap().translation;
-        closest = closest.min(pos.z - (wall.z + 0.5));
+        closest = closest.min(pos.z - (block.z + 0.5));
     }
-    assert!(closest < 15.0, "車沒開到牆前：最近 {closest} m");
+    closest
+}
+
+#[test]
+fn npc_car_stops_short_of_vehicles_across_its_road() {
+    let closest = closest_approach_to_a_block_across_the_road(CollisionGroups::new(
+        COLLISION_GROUP_VEHICLE,
+        Group::ALL,
+    ));
+    assert!(closest < 15.0, "車沒開到擋路的車前：最近 {closest} m");
     // 車頭在車身中心前面 2 m
-    assert!(
-        closest > 2.0,
-        "車頭撞進牆裡：車身中心離牆面最近 {closest} m"
-    );
+    assert!(closest > 2.0, "車頭撞進擋路的車：車身中心最近 {closest} m");
+}
+
+#[test]
+fn npc_car_stops_short_of_a_police_car_across_its_road() {
+    // 警車有自己的碰撞設定：NPC 車的避障射線也要看得到它
+    let closest =
+        closest_approach_to_a_block_across_the_road(crate::core::POLICE_CAR_COLLISION_GROUPS);
+    assert!(closest < 15.0, "車沒開到警車前：最近 {closest} m");
+    assert!(closest > 2.0, "車頭撞進警車：車身中心最近 {closest} m");
+}
+
+#[test]
+fn npc_car_does_not_brake_for_walls_and_buildings() {
+    // 轉彎時避障射線會掃到路邊的牆，而 NPC 車的煞車狀態不會自己解除：靜態的東西和建築都不在射線的範圍裡。
+    // 同樣橫在路上的方塊，換成靜態群組、或換成建築（建築沒設群組，預設屬於所有群組），車照樣開過去
+    let closest = closest_approach_to_a_block_across_the_road(CollisionGroups::new(
+        COLLISION_GROUP_STATIC,
+        Group::ALL,
+    ));
+    assert!(closest < 0.0, "車在靜態的東西前停住了：最近 {closest} m");
+    let closest = closest_approach_to_a_block_across_the_road(crate::world::Building {
+        name: String::new(),
+        building_type: crate::world::BuildingType::Shop,
+    });
+    assert!(closest < 0.0, "車在建築前停住了：最近 {closest} m");
 }

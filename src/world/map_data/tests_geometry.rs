@@ -15,7 +15,14 @@ fn bounds() -> MapBounds {
     }
 }
 
-fn road(street: &str, axis: RoadAxis, at: f32, width: f32, from: f32, to: f32) -> RoadSegmentSpec {
+pub(super) fn road(
+    street: &str,
+    axis: RoadAxis,
+    at: f32,
+    width: f32,
+    from: f32,
+    to: f32,
+) -> RoadSegmentSpec {
     RoadSegmentSpec {
         street: street.to_string(),
         axis,
@@ -27,7 +34,14 @@ fn road(street: &str, axis: RoadAxis, at: f32, width: f32, from: f32, to: f32) -
     }
 }
 
-fn paved(street: &str, axis: RoadAxis, at: f32, width: f32, from: f32, to: f32) -> RoadSegmentSpec {
+pub(super) fn paved(
+    street: &str,
+    axis: RoadAxis,
+    at: f32,
+    width: f32,
+    from: f32,
+    to: f32,
+) -> RoadSegmentSpec {
     RoadSegmentSpec {
         kind: RoadKind::Pedestrian,
         ..road(street, axis, at, width, from, to)

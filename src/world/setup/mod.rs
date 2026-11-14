@@ -27,7 +27,7 @@ use crate::core::COLLISION_GROUP_STATIC;
 // ============================================================================
 // 本模組 (super::)
 // ============================================================================
-use super::{MapLayout, Moon, Sun, WorldMaterials};
+use super::{FacadeTextures, MapLayout, Moon, Sun, WorldMaterials};
 
 /// 場景建構入口 — 依序初始化各子系統
 pub fn setup_world(
@@ -36,6 +36,7 @@ pub fn setup_world(
     mut materials: ResMut<Assets<StandardMaterial>>,
     asset_server: Res<AssetServer>,
     layout: Res<MapLayout>,
+    facade_textures: Res<FacadeTextures>,
 ) {
     // === 初始化共用材質快取 ===
     let world_mats = WorldMaterials::new(&mut materials);
@@ -50,7 +51,13 @@ pub fn setup_world(
         &asset_server,
         &layout,
     );
-    buildings_layout::setup_buildings(&mut commands, &mut meshes, &mut materials, &layout);
+    buildings_layout::setup_buildings(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &facade_textures,
+        &layout,
+    );
     vehicles_spawn::setup_player_and_vehicles(&mut commands, &mut meshes, &mut materials, &layout);
     buildings_layout::setup_neon_signs(&mut commands, &mut meshes, &mut materials, &layout);
     street_elements::setup_street_furniture(&mut commands, &mut meshes, &mut materials, &layout);

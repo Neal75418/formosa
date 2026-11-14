@@ -91,6 +91,11 @@ fn distance_to_rect(point: Vec2, rect: Rect) -> f32 {
 /// 建築的正面朝哪一面。臨街的面（離路不超過 `STREET_FRONT_DISTANCE`）不只一面時，
 /// 車行道優先於徒步街，再取路比較寬的；沒有任何一面臨街就取離路最近的那一面
 pub fn street_side(rect: Rect, segments: &[RoadSegmentSpec]) -> Side {
+    street_front(rect, segments).0
+}
+
+/// 建築的正面，以及正面臨著的那段路（沒有任何一面臨街時是 `None`）。規則同 [`street_side`]
+pub fn street_front(rect: Rect, segments: &[RoadSegmentSpec]) -> (Side, Option<&RoadSegmentSpec>) {
     // 每一面：(離最近那段路的距離, 那段路)
     let nearest = |side: Side| {
         let point = face_center(rect, side);
@@ -113,11 +118,12 @@ pub fn street_side(rect: Rect, segments: &[RoadSegmentSpec]) -> Side {
             let (a, b) = (rank(a.2), rank(b.2));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
+    if let Some((side, _, seg)) = fronting {
+        return (*side, Some(*seg));
+    }
     // min_by 在相等時取前面的，照 ALL 的順序就好
     let closest = faces.iter().min_by(|a, b| a.1.total_cmp(&b.1));
-    fronting
-        .or(closest)
-        .map_or(Side::South, |(side, _, _)| *side)
+    (closest.map_or(Side::South, |(side, _, _)| *side), None)
 }
 
 /// 路邊的一個點：位置 (x, z) 與指向路中線的方向

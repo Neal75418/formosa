@@ -33,6 +33,7 @@ fn built_world() -> App {
     app.init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<Image>()
+        .init_resource::<crate::world::FacadeTextures>()
         .add_systems(
             Startup,
             (
@@ -114,6 +115,35 @@ fn every_landmark_in_the_data_is_built() {
             built.iter().any(|(name, _)| *name == landmark.name),
             "{} 沒蓋出來",
             landmark.name
+        );
+    }
+}
+
+#[test]
+fn every_street_building_in_the_data_is_built() {
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let world = app.world_mut();
+    // 一般建築不掛名字；每一棟的位置和碰撞體大小要和地圖資料一樣
+    let built: Vec<(Vec3, Vec3)> = world
+        .query::<(&Building, &GlobalTransform, &Collider)>()
+        .iter(world)
+        .filter(|(building, ..)| building.name.is_empty())
+        .map(|(_, transform, collider)| {
+            let half = collider.as_cuboid().expect("要是方塊").half_extents();
+            (transform.translation(), half * 2.0)
+        })
+        .collect();
+    assert_eq!(built.len(), layout.street_buildings.len());
+    assert!(built.len() > 300, "只有 {} 棟", built.len());
+    for building in &layout.street_buildings {
+        assert!(
+            built
+                .iter()
+                .any(|(pos, size)| pos.distance(building.pos) < 1e-3
+                    && size.distance(building.size) < 1e-3),
+            "{} 沒有蓋出來",
+            building.name
         );
     }
 }
@@ -441,7 +471,8 @@ fn walkable_cells_overlap_a_road_and_are_not_centred_inside_a_building() {
                 let overlap = segment_rect(seg).intersect(cell);
                 overlap.width() > 1e-3 && overlap.height() > 1e-3
             });
-            let in_building = layout.buildings.iter().any(|building| {
+            let mut solid = layout.buildings.iter().chain(&layout.street_buildings);
+            let in_building = solid.any(|building| {
                 let rect = building.rect();
                 center.cmpgt(rect.min).all() && center.cmplt(rect.max).all()
             });

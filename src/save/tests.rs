@@ -467,8 +467,8 @@ fn test_world_save_data_destroyed_ids_backward_compat() {
 
 #[test]
 fn test_save_version_bumped_for_the_new_map() {
-    assert_eq!(SAVE_VERSION, 4);
-    assert_eq!(MAP_REBUILD_SAVE_VERSION, 4);
+    assert_eq!(SAVE_VERSION, 5);
+    assert_eq!(MAP_REBUILD_SAVE_VERSION, 5);
 }
 
 /// 一份在車上、有已破壞物件的存檔

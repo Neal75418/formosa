@@ -9,7 +9,10 @@ use crate::combat::{
 };
 use crate::core::PLAYER_COLLISION_GROUPS;
 use crate::player::{DodgeState, Player};
-use crate::world::{MapLayout, PlayerInteriorState};
+use crate::world::{
+    parked_car_position, parked_scooter_position, trash_can_points, vending_machine_points,
+    CurbPoint, MapLayout, PlayerInteriorState,
+};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
@@ -460,102 +463,170 @@ fn spawn_cover_batch(
     count
 }
 
-/// 在世界中策略位置生成 `CoverPoint` 實體
-#[allow(clippy::similar_names)]
+/// 掩體點離牆角、路邊物件的距離
+const COVER_OFFSET: f32 = 1.0;
+/// 路口轉角的掩體點離兩側立面線的距離
+const CORNER_COVER_INSET: f32 = 1.0;
+/// 有轉角掩體點的路口：徒步區的兩個主要路口
+const CORNER_COVER_JUNCTIONS: [(&str, &str); 2] = [("漢中街", "峨嵋街"), ("漢中街", "武昌街")];
+
+/// 建築正面兩個牆角旁的掩體點 (x, z, 掩護方向)：站在牆角外側，朝街上
+pub(crate) fn building_corner_covers(layout: &MapLayout) -> Vec<(f32, f32, Vec3)> {
+    layout
+        .buildings
+        .iter()
+        .flat_map(|building| {
+            let outward = building.facing.outward();
+            let along = Vec2::new(-outward.y, outward.x);
+            // 正面沿牆方向的半長
+            let half = (building.rect().half_size() * along).length();
+            let front = building.front_point(0.0);
+            [-1.0, 1.0].map(|k: f32| {
+                let p = front + along * (k * (half + COVER_OFFSET));
+                (p.x, p.y, Vec3::new(outward.x, 0.0, outward.y))
+            })
+        })
+        .collect()
+}
+
+/// 路邊物件（販賣機、垃圾桶）旁的掩體點：站在物件靠路中間的那一側
+pub(crate) fn curb_covers(points: &[CurbPoint]) -> Vec<(f32, f32, Vec3)> {
+    points
+        .iter()
+        .map(|point| {
+            let p = point.pos + point.inward * COVER_OFFSET;
+            (p.x, p.y, Vec3::new(point.inward.x, 0.0, point.inward.y))
+        })
+        .collect()
+}
+
+/// 路口四個轉角的掩體點：在路口裡、離兩側立面線各 `CORNER_COVER_INSET`，朝路口中心
+pub(crate) fn junction_corner_covers(layout: &MapLayout) -> Vec<(f32, f32, Vec3)> {
+    let mut covers = Vec::new();
+    for (ns, ew) in CORNER_COVER_JUNCTIONS {
+        let junction = layout
+            .junction(ns, ew)
+            .unwrap_or_else(|reason| panic!("掩體點的路口 {ns}×{ew}：{reason}"));
+        let half =
+            Vec2::new(junction.ns_width, junction.ew_width) / 2.0 - Vec2::splat(CORNER_COVER_INSET);
+        for (sx, sz) in [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            covers.push((
+                junction.center.x + sx * half.x,
+                junction.center.z + sz * half.y,
+                Vec3::new(-sx, 0.0, -sz).normalize(),
+            ));
+        }
+    }
+    covers
+}
+
+/// 在世界中策略位置生成 `CoverPoint` 實體：位置都從地圖資料推算
 pub fn spawn_cover_points(commands: &mut Commands, layout: &MapLayout) {
-    let at = |name: &str| layout.at(name);
     let mut cover_count = 0;
 
-    // === 建築角落掩體點 (High Cover) ===
-    let building_corners = [
-        (-35.0, 8.0, Vec3::NEG_Z),
-        (-35.0, -8.0, Vec3::Z),
-        (-28.0, 8.0, Vec3::NEG_Z),
-        (-28.0, -8.0, Vec3::Z),
-        (-60.0, -15.0, Vec3::X),
-        (-55.0, -15.0, Vec3::NEG_X),
-        (-45.0, -20.0, Vec3::Z),
-        (-45.0, -5.0, Vec3::NEG_Z),
-        (8.0, -12.0, Vec3::NEG_X),
-        (-8.0, -12.0, Vec3::X),
-        (8.0, 15.0, Vec3::NEG_X),
-        (-8.0, 15.0, Vec3::X),
-        (30.0, -55.0, Vec3::Z),
-        (45.0, -55.0, Vec3::Z),
-        (55.0, -60.0, Vec3::X),
-        (35.0, -40.0, Vec3::NEG_Z),
-        (-25.0, 38.0, Vec3::NEG_Z),
-        (15.0, 38.0, Vec3::NEG_Z),
-        (28.0, 38.0, Vec3::NEG_Z),
-        (at("康定路") + 15.0, -60.0, Vec3::Z),
-        (at("康定路") + 15.0, -20.0, Vec3::Z),
-        (at("康定路") + 15.0, 20.0, Vec3::NEG_Z),
-        (at("康定路") + 15.0, 45.0, Vec3::NEG_Z),
-        (30.0, -5.0, Vec3::Z),
-    ];
+    // === 建築牆角掩體點 (High Cover) ===
     cover_count += spawn_cover_batch(
         commands,
-        &building_corners,
+        &building_corner_covers(layout),
         CoverKind::High,
         "Cover_Building",
     );
 
     // === 販賣機旁掩體點 (Low Cover) ===
-    let vending_covers = [
-        (13.0, -15.0, Vec3::NEG_X),
-        (-69.0, -15.0, Vec3::X),
-        (-31.0, -22.0, Vec3::X),
-        (43.0, 36.0, Vec3::NEG_X),
-        (-74.0, 12.0, Vec3::NEG_X),
-    ];
-    cover_count += spawn_cover_batch(commands, &vending_covers, CoverKind::Low, "Cover_Vending");
+    cover_count += spawn_cover_batch(
+        commands,
+        &curb_covers(&vending_machine_points(layout)),
+        CoverKind::Low,
+        "Cover_Vending",
+    );
 
     // === 垃圾桶旁掩體點 (Low Cover) ===
-    let trash_covers = [
-        (9.0, -10.0, Vec3::NEG_X),
-        (-9.0, -10.0, Vec3::X),
-        (9.0, -55.0, Vec3::NEG_X),
-        (-9.0, -55.0, Vec3::X),
-        (-29.0, 12.0, Vec3::X),
-        (31.0, 12.0, Vec3::NEG_X),
-    ];
-    cover_count += spawn_cover_batch(commands, &trash_covers, CoverKind::Low, "Cover_Trash");
+    cover_count += spawn_cover_batch(
+        commands,
+        &curb_covers(&trash_can_points(layout)),
+        CoverKind::Low,
+        "Cover_Trash",
+    );
 
-    // === 停放車輛旁掩體點 (Low Cover) ===
-    let vehicle_covers = [
-        (13.0, -8.0, Vec3::NEG_X),
-        (13.0, -5.0, Vec3::NEG_X),
-        (at("中華路") - 29.0, at("成都路") + 12.0, Vec3::Z),
-        (at("中華路") - 33.0, at("成都路") + 12.0, Vec3::Z),
-        (at("西寧南路") + 3.0, at("峨嵋街") + 8.0, Vec3::NEG_Z),
-        (at("西寧南路") + 5.0, at("峨嵋街") + 8.0, Vec3::NEG_Z),
-        (at("康定路") + 20.0, at("峨嵋街") + 30.0, Vec3::Z),
-        (at("康定路") + 30.0, at("峨嵋街") + 30.0, Vec3::Z),
-    ];
+    // === 停放車輛旁掩體點 (Low Cover)：出生點旁的機車與汽車 ===
+    let vehicle_covers: Vec<(f32, f32, Vec3)> =
+        [parked_scooter_position(layout), parked_car_position(layout)]
+            .into_iter()
+            .flat_map(|vehicle| {
+                [0.0, 3.0].map(|dz| (vehicle.x + COVER_OFFSET, vehicle.z + dz, Vec3::NEG_X))
+            })
+            .collect();
     cover_count += spawn_cover_batch(commands, &vehicle_covers, CoverKind::Low, "Cover_Vehicle");
 
     // === 街道轉角掩體點 (Full Cover) ===
-    let diag_ne = Vec3::new(1.0, 0.0, -1.0).normalize();
-    let diag_nw = Vec3::new(-1.0, 0.0, -1.0).normalize();
-    let diag_se = Vec3::new(1.0, 0.0, 1.0).normalize();
-    let diag_sw = Vec3::new(-1.0, 0.0, 1.0).normalize();
-
-    let corner_full_covers = [
-        (at("漢中街") + 10.0, at("峨嵋街") - 10.0, diag_sw),
-        (at("漢中街") - 10.0, at("峨嵋街") - 10.0, diag_se),
-        (at("漢中街") + 10.0, at("峨嵋街") + 10.0, diag_nw),
-        (at("漢中街") - 10.0, at("峨嵋街") + 10.0, diag_ne),
-        (at("漢中街") + 10.0, at("武昌街") - 10.0, diag_sw),
-        (at("漢中街") - 10.0, at("武昌街") - 10.0, diag_se),
-        (at("漢中街") + 10.0, at("武昌街") + 10.0, diag_nw),
-        (at("漢中街") - 10.0, at("武昌街") + 10.0, diag_ne),
-    ];
     cover_count += spawn_cover_batch(
         commands,
-        &corner_full_covers,
+        &junction_corner_covers(layout),
         CoverKind::Full,
         "Cover_Corner",
     );
 
     info!("🛡️ 已生成 {} 個 AI 掩體點", cover_count);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::ximending_layout;
+
+    fn close(a: (f32, f32, Vec3), b: (f32, f32, Vec3)) -> bool {
+        (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3 && a.2.distance(b.2) < 1e-3
+    }
+
+    #[test]
+    fn building_covers_flank_the_front_wall() {
+        // 每棟兩個：正面那面牆的兩端再往外 1 m，朝街上
+        let layout = ximending_layout();
+        let covers = building_corner_covers(&layout);
+        assert_eq!(covers.len(), layout.buildings.len() * 2);
+        // 萬年大樓朝東：東牆 X −76.8，牆從 Z 7.2 到 27.9
+        let wannian = layout
+            .buildings
+            .iter()
+            .position(|b| b.name == "萬年大樓")
+            .expect("有萬年大樓");
+        assert!(
+            close(covers[wannian * 2], (-76.8, 6.2, Vec3::X)),
+            "{:?}",
+            covers[wannian * 2]
+        );
+        assert!(
+            close(covers[wannian * 2 + 1], (-76.8, 28.9, Vec3::X)),
+            "{:?}",
+            covers[wannian * 2 + 1]
+        );
+    }
+
+    #[test]
+    fn curb_covers_stand_on_the_street_side_of_the_object() {
+        let point = CurbPoint {
+            pos: Vec2::new(10.0, -4.0),
+            inward: Vec2::new(0.0, 1.0),
+        };
+        assert_eq!(curb_covers(&[point]), [(10.0, -3.0, Vec3::Z)]);
+    }
+
+    #[test]
+    fn junction_covers_sit_in_the_four_corners_facing_the_middle() {
+        // 漢中街（寬 11.5）× 峨嵋街（寬 13）：路口中心在原點，轉角離兩側立面線各 1 m
+        let covers = junction_corner_covers(&ximending_layout());
+        assert_eq!(covers.len(), 8);
+        let toward = |x: f32, z: f32| Vec3::new(x, 0.0, z).normalize();
+        let expected = [
+            (4.75, -5.5, toward(-1.0, 1.0)),
+            (-4.75, -5.5, toward(1.0, 1.0)),
+            (4.75, 5.5, toward(-1.0, -1.0)),
+            (-4.75, 5.5, toward(1.0, -1.0)),
+        ];
+        for (cover, want) in covers[..4].iter().zip(expected) {
+            assert!(close(*cover, want), "{cover:?} ≠ {want:?}");
+        }
+        // 第二個路口在武昌街（Z −82.2）
+        assert!(covers[4..].iter().all(|c| (c.1 + 82.2).abs() < 6.0));
+    }
 }

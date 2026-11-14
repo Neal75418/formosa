@@ -7,10 +7,9 @@ use crate::core::VEHICLE_COLLISION_GROUPS;
 use crate::player::Player;
 use crate::vehicle::{spawn_scooter, VehicleModifications, VehiclePreset};
 use crate::world::characters::spawn_player_character;
-use crate::world::street_furniture::spawn_parking_garage;
-use crate::world::MapLayout;
+use crate::world::{parked_car_position, parked_scooter_position, MapLayout};
 
-/// 玩家、停車場、載具生成
+/// 玩家、載具生成
 pub(super) fn setup_player_and_vehicles(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
@@ -31,18 +30,6 @@ pub(super) fn setup_player_and_vehicles(
         },
     );
 
-    // 峨嵋立體停車場
-    spawn_parking_garage(
-        commands,
-        meshes,
-        materials,
-        Vec3::new(layout.at("康定路") + 25.0, 10.0, layout.at("峨嵋街") + 20.0),
-        22.0,
-        22.0,
-        32.0,
-        "峨嵋停車場",
-    );
-
     // === 共享載具材質與機車停放區 ===
     let vehicle_mats = crate::vehicle::VehicleMaterials::new(materials);
     commands.insert_resource(vehicle_mats.clone());
@@ -53,7 +40,7 @@ pub(super) fn setup_player_and_vehicles(
         meshes,
         materials,
         &vehicle_mats,
-        Vec3::new(12.0, 0.0, -8.0),
+        parked_scooter_position(layout),
         Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
         Color::srgb(0.9, 0.1, 0.1),
     );
@@ -63,7 +50,7 @@ pub(super) fn setup_player_and_vehicles(
         commands,
         meshes,
         materials,
-        Vec3::new(-8.0, 0.0, -15.0),
+        parked_car_position(layout),
         VehiclePreset::car(),
         Color::srgb(0.2, 0.3, 0.6),
     );

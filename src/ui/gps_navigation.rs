@@ -9,7 +9,7 @@ use super::components::{
     ChineseFont, GpsDirectionArrow, GpsDistanceDisplay, GpsNavigationState, GpsTurnDirection,
     GpsTurnIndicator, MinimapContainer, MinimapGpsMarker,
 };
-use super::map_projection::{heading, MINIMAP};
+use super::map_projection::{heading, minimap_projection};
 use crate::mission::{MissionManager, MissionType};
 use crate::player::Player;
 
@@ -236,6 +236,7 @@ pub fn update_gps_navigation(
 pub fn update_minimap_gps_marker(
     mut commands: Commands,
     gps: Res<GpsNavigationState>,
+    bounds: Res<crate::world::MapBounds>,
     minimap_query: Query<Entity, With<MinimapContainer>>,
     mut marker_query: Query<(Entity, &mut Node, &mut Visibility), With<MinimapGpsMarker>>,
 ) {
@@ -252,7 +253,7 @@ pub fn update_minimap_gps_marker(
     };
 
     // 將世界座標轉換為小地圖座標
-    let p = MINIMAP.project(destination.x, destination.z);
+    let p = minimap_projection(&bounds).project(destination.x, destination.z);
     let minimap_x = p.x.clamp(5.0, 295.0);
     let minimap_y = p.y.clamp(5.0, 295.0);
 

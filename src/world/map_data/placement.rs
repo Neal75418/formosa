@@ -1,0 +1,275 @@
+//! 街道上的東西放哪裡：從路網與建築推算（純函式）
+//!
+//! 路燈、垃圾桶、行人路線這些不存座標，照規則沿著路排；路網一換，它們跟著走
+
+use bevy::prelude::*;
+use serde::Deserialize;
+
+use super::file::{RoadAxis, RoadKind, RoadSegmentSpec};
+use super::geometry::{segment_reaches, segment_rect, SIDEWALK_WIDTH};
+use super::layout::PlacedBuilding;
+
+/// 建築離路不超過這個距離的那一面算臨街
+const STREET_FRONT_DISTANCE: f32 = 2.0;
+
+/// 建築的一面
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    North,
+    South,
+    West,
+    East,
+}
+
+impl Side {
+    /// 判斷臨街面時的順序：條件都一樣時取排在前面的
+    pub const ALL: [Side; 4] = [Side::North, Side::South, Side::West, Side::East];
+
+    /// 這一面朝外的方向（x 是世界 X、y 是世界 Z）
+    pub fn outward(self) -> Vec2 {
+        match self {
+            Side::North => Vec2::NEG_Y,
+            Side::South => Vec2::Y,
+            Side::West => Vec2::NEG_X,
+            Side::East => Vec2::X,
+        }
+    }
+
+    /// 對面那一面
+    pub fn opposite(self) -> Side {
+        match self {
+            Side::North => Side::South,
+            Side::South => Side::North,
+            Side::West => Side::East,
+            Side::East => Side::West,
+        }
+    }
+
+    /// 正面在本地 +Z 的東西要朝這一面，繞 Y 軸轉的角度
+    pub fn yaw(self) -> f32 {
+        let out = self.outward();
+        out.x.atan2(out.y)
+    }
+}
+
+impl PlacedBuilding {
+    /// 外框（x 是世界 X、y 是世界 Z）
+    pub fn rect(&self) -> Rect {
+        Rect::from_center_size(
+            Vec2::new(self.pos.x, self.pos.z),
+            Vec2::new(self.size.x, self.size.z),
+        )
+    }
+
+    /// 正面那面牆往外 distance 公尺的點 (x, z)；distance 是負的就在背面牆外
+    pub fn front_point(&self, distance: f32) -> Vec2 {
+        let side = if distance >= 0.0 {
+            self.facing
+        } else {
+            self.facing.opposite()
+        };
+        face_center(self.rect(), side) + side.outward() * distance.abs()
+    }
+}
+
+/// 矩形某一面的中點
+pub fn face_center(rect: Rect, side: Side) -> Vec2 {
+    let c = rect.center();
+    match side {
+        Side::North => Vec2::new(c.x, rect.min.y),
+        Side::South => Vec2::new(c.x, rect.max.y),
+        Side::West => Vec2::new(rect.min.x, c.y),
+        Side::East => Vec2::new(rect.max.x, c.y),
+    }
+}
+
+/// 點到矩形的距離（在裡面是 0）
+fn distance_to_rect(point: Vec2, rect: Rect) -> f32 {
+    point.distance(point.clamp(rect.min, rect.max))
+}
+
+/// 建築的正面朝哪一面。臨街的面（離路不超過 `STREET_FRONT_DISTANCE`）不只一面時，
+/// 車行道優先於徒步街，再取路比較寬的；沒有任何一面臨街就取離路最近的那一面
+pub fn street_side(rect: Rect, segments: &[RoadSegmentSpec]) -> Side {
+    // 每一面：(離最近那段路的距離, 那段路)
+    let nearest = |side: Side| {
+        let point = face_center(rect, side);
+        segments
+            .iter()
+            .map(|seg| (distance_to_rect(point, segment_rect(seg)), seg))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let faces: Vec<(Side, f32, &RoadSegmentSpec)> = Side::ALL
+        .into_iter()
+        .filter_map(|side| nearest(side).map(|(distance, seg)| (side, distance, seg)))
+        .collect();
+    let fronting = faces
+        .iter()
+        .filter(|(_, distance, _)| *distance <= STREET_FRONT_DISTANCE)
+        // max_by 在相等時取後面的，所以倒著排，讓 ALL 裡排前面的贏
+        .rev()
+        .max_by(|a, b| {
+            let rank = |seg: &RoadSegmentSpec| (seg.kind == RoadKind::Asphalt, seg.width);
+            let (a, b) = (rank(a.2), rank(b.2));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+    // min_by 在相等時取前面的，照 ALL 的順序就好
+    let closest = faces.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+    fronting
+        .or(closest)
+        .map_or(Side::South, |(side, _, _)| *side)
+}
+
+/// 路邊的一個點：位置 (x, z) 與指向路中線的方向
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurbPoint {
+    pub pos: Vec2,
+    pub inward: Vec2,
+}
+
+impl CurbPoint {
+    /// 正面在本地 +Z 的東西要朝路中間，繞 Y 軸轉的角度
+    pub fn yaw(&self) -> f32 {
+        self.inward.x.atan2(self.inward.y)
+    }
+}
+
+/// own 這段路上的點是不是在路口裡：落在別條路的路面上，或正對著一條接到這段路的橫向道路。
+/// 後一種是橫向的路在這段路的路緣分段的情況——路口那一塊不屬於它的任何一段，要另外判斷：
+/// 它接得到這段路（端點離中線不超過半個路寬）、點正對著它的路寬，而且它在點的這一側有路
+/// （丁字路口只有接上的那一側算；剛好在中線上的點兩側都算）
+fn in_another_street(point: Vec2, own: &RoadSegmentSpec, segments: &[RoadSegmentSpec]) -> bool {
+    // 點沿著 own 的位置、橫向偏離 own 中線多少
+    let (along, across) = match own.axis {
+        RoadAxis::NorthSouth => (point.y, point.x - own.at),
+        RoadAxis::EastWest => (point.x, point.y - own.at),
+    };
+    segments.iter().any(|other| {
+        if other.street == own.street {
+            return false;
+        }
+        if segment_rect(other).contains(point) {
+            return true;
+        }
+        let on_this_side =
+            (across <= 0.0 && other.from < own.at) || (across >= 0.0 && other.to > own.at);
+        other.axis != own.axis
+            && segment_reaches(other.from, other.to, own.at, own.width / 2.0)
+            && (along - other.at).abs() <= other.width / 2.0
+            && on_this_side
+    })
+}
+
+/// 沿著路段兩側排點：離建築立面 inset 公尺、每側每隔 spacing 一個，兩側錯開半個間距；
+/// 在路口裡的不放。`pick` 決定哪些路段要排
+pub fn curb_points(
+    segments: &[RoadSegmentSpec],
+    pick: impl Fn(&RoadSegmentSpec) -> bool,
+    spacing: f32,
+    inset: f32,
+) -> Vec<CurbPoint> {
+    let mut points = Vec::new();
+    for seg in segments.iter().filter(|seg| pick(seg)) {
+        for (side, phase) in [(-1.0_f32, 0.25_f32), (1.0, 0.75)] {
+            let lateral = seg.at + side * (seg.width / 2.0 - inset);
+            let mut along = seg.from + spacing * phase;
+            while along < seg.to {
+                let (pos, inward) = match seg.axis {
+                    RoadAxis::NorthSouth => (Vec2::new(lateral, along), Vec2::new(-side, 0.0)),
+                    RoadAxis::EastWest => (Vec2::new(along, lateral), Vec2::new(0.0, -side)),
+                };
+                if !in_another_street(pos, seg, segments) {
+                    points.push(CurbPoint { pos, inward });
+                }
+                along += spacing;
+            }
+        }
+    }
+    points
+}
+
+/// 沿著路段中線排點：從起點算半個間距起，每隔 spacing 一個；落在路口裡的不放
+pub fn centerline_points(
+    segments: &[RoadSegmentSpec],
+    pick: impl Fn(&RoadSegmentSpec) -> bool,
+    spacing: f32,
+) -> Vec<Vec2> {
+    let mut points = Vec::new();
+    for seg in segments.iter().filter(|seg| pick(seg)) {
+        let mut along = seg.from + spacing / 2.0;
+        while along < seg.to {
+            let pos = match seg.axis {
+                RoadAxis::NorthSouth => Vec2::new(seg.at, along),
+                RoadAxis::EastWest => Vec2::new(along, seg.at),
+            };
+            if !in_another_street(pos, seg, segments) {
+                points.push(pos);
+            }
+            along += spacing;
+        }
+    }
+    points
+}
+
+/// 離 point 最近、而且在路面上的點：落在最近那段路裡、離路的邊緣至少 inset
+/// （路比兩倍 inset 還窄時取中線）
+pub fn nearest_on_street(point: Vec2, segments: &[RoadSegmentSpec], inset: f32) -> Vec2 {
+    segments
+        .iter()
+        .map(|seg| {
+            let road = segment_rect(seg);
+            let shrink = Vec2::splat(inset).min(road.half_size());
+            point.clamp(road.min + shrink, road.max - shrink)
+        })
+        .min_by(|a, b| {
+            a.distance_squared(point)
+                .total_cmp(&b.distance_squared(point))
+        })
+        .unwrap_or(point)
+}
+
+/// 一條行人走的路線
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidewalkLine {
+    pub name: String,
+    pub points: Vec<Vec2>,
+}
+
+/// 每段路兩側各一條行人路線：車行道走人行道的中線，徒步街走離立面四分之一路寬的地方；
+/// 從路段一端到另一端等距取點，間距最接近 spacing
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn sidewalk_lines(segments: &[RoadSegmentSpec], spacing: f32) -> Vec<SidewalkLine> {
+    let mut lines = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        let offset = match seg.kind {
+            RoadKind::Asphalt => seg.width / 2.0 - SIDEWALK_WIDTH / 2.0,
+            RoadKind::Pedestrian => seg.width / 4.0,
+        };
+        let length = seg.to - seg.from;
+        let steps = (length / spacing).round().max(1.0) as usize;
+        for side in [-1.0_f32, 1.0] {
+            let lateral = seg.at + side * offset;
+            #[allow(clippy::cast_precision_loss)]
+            let points = (0..=steps)
+                .map(|k| {
+                    let along = seg.from + length * k as f32 / steps as f32;
+                    match seg.axis {
+                        RoadAxis::NorthSouth => Vec2::new(lateral, along),
+                        RoadAxis::EastWest => Vec2::new(along, lateral),
+                    }
+                })
+                .collect();
+            let label = match (seg.axis, side < 0.0) {
+                (RoadAxis::NorthSouth, true) => "西側",
+                (RoadAxis::NorthSouth, false) => "東側",
+                (RoadAxis::EastWest, true) => "北側",
+                (RoadAxis::EastWest, false) => "南側",
+            };
+            lines.push(SidewalkLine {
+                name: format!("{}{label}#{i}", seg.street),
+                points,
+            });
+        }
+    }
+    lines
+}

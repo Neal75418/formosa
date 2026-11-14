@@ -34,6 +34,7 @@ pub enum BuildingStyle {
     StreetWear,
     ClawMachine,
     Daiso,
+    ParkingGarage,
     Generic,
 }
 
@@ -69,7 +70,7 @@ pub fn match_building_type(name: &str) -> BuildingStyle {
     const PATTERNS: &[(&[&str], BuildingStyle)] = &[
         (&["萬年", "Wannien"], BuildingStyle::Wannien),
         (&["Donki", "唐吉"], BuildingStyle::Donki),
-        (&["誠品", "Eslite"], BuildingStyle::Eslite),
+        (&["誠品", "成品", "Eslite"], BuildingStyle::Eslite),
         (&["H&M", "UNIQLO"], BuildingStyle::ModernGrid),
         (&["Cinema", "影城"], BuildingStyle::Cinema),
         (&["Hotel", "Just Sleep"], BuildingStyle::Hotel),
@@ -83,6 +84,7 @@ pub fn match_building_type(name: &str) -> BuildingStyle {
         (&["潮牌", "古著", "球鞋"], BuildingStyle::StreetWear),
         (&["夾娃娃"], BuildingStyle::ClawMachine),
         (&["大創"], BuildingStyle::Daiso),
+        (&["停車場"], BuildingStyle::ParkingGarage),
     ];
 
     for (keywords, style) in PATTERNS {
@@ -174,6 +176,11 @@ pub fn spawn_rich_building(
         }
         BuildingStyle::Daiso => {
             spawn_daiso(commands, meshes, materials, pos, width, height, depth, name);
+        }
+        BuildingStyle::ParkingGarage => {
+            crate::world::spawn_parking_garage(
+                commands, meshes, materials, pos, width, height, depth, name,
+            );
         }
         BuildingStyle::Generic => {
             spawn_generic_building(commands, meshes, materials, pos, width, height, depth, name);

@@ -1,97 +1,42 @@
-// 西門町地圖資料（手做的地圖，不含 OSM 資料）
+// 西門町地圖：自創內容（出生點、NPC 車路線、地標在遊戲裡的名稱）
+// 街道、號誌、地標輪廓在 ximending_osm.ron（OpenStreetMap 衍生資料，另一種授權，分開存）
 // 座標：+X 東、+Z 南，單位公尺。只存「決定」，能推算的交給 src/world/map_data
 (
-    // 可活動範圍（NPC 車夾在這裡面）
-    bounds: (min_x: -119.0, max_x: 109.0, min_z: -94.0, max_z: 64.0),
     // 玩家出生點 (x, z)：漢中街與峨嵋街口
     spawn: (5.0, -5.0),
-    // 地面平板的中心 (x, z) 與碰撞體半長；視覺尺寸由程式決定
-    ground: (center: (-10.0, -15.0), collider_half_extents: (200.0, 0.1, 200.0)),
-    // 隱形邊界牆：中心離邊界 offset 公尺；沿牆方向的中心取地面中心
-    walls: (
-        offset: 1.0,
-        half_thickness: 0.5,
-        half_height: 20.0,
-        center_y: 10.0,
-        along_z_half_length: 100.0,
-        along_x_half_length: 130.0,
-    ),
-    // 路網：每一段路。at 是中線位置（南北向是 X、東西向是 Z），from／to 是沿路方向的起訖
-    roads: [
-        // 南北向車行道
-        (street: "中華路", axis: NorthSouth, at: 80.0, width: 40.0, from: -105.0, to: 75.0, kind: Asphalt),
-        (street: "西寧南路", axis: NorthSouth, at: -55.0, width: 12.0, from: -105.0, to: 75.0, kind: Asphalt),
-        (street: "康定路", axis: NorthSouth, at: -100.0, width: 16.0, from: -105.0, to: 75.0, kind: Asphalt),
-        // 漢中街徒步區：北端是武昌街路緣，南端伸進成都路 0.5 m
-        (street: "漢中街", axis: NorthSouth, at: 0.0, width: 15.0, from: -42.5, to: 42.5, kind: Pedestrian),
-        // 東西向車行道
-        (street: "漢口街", axis: EastWest, at: -80.0, width: 12.0, from: -110.0, to: 90.0, kind: Asphalt),
-        (street: "成都路", axis: EastWest, at: 50.0, width: 16.0, from: -110.0, to: 90.0, kind: Asphalt),
-        // 東西向徒步區：西寧南路東緣到中華路西緣，避開漢中街分兩段
-        (street: "武昌街", axis: EastWest, at: -50.0, width: 15.0, from: -49.0, to: -7.5, kind: Pedestrian),
-        (street: "武昌街", axis: EastWest, at: -50.0, width: 15.0, from: 7.5, to: 60.0, kind: Pedestrian),
-        (street: "昆明街", axis: EastWest, at: -25.0, width: 8.0, from: -49.0, to: -7.5, kind: Pedestrian),
-        (street: "昆明街", axis: EastWest, at: -25.0, width: 8.0, from: 7.5, to: 60.0, kind: Pedestrian),
-        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 15.0, from: -49.0, to: -7.5, kind: Pedestrian),
-        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 15.0, from: 7.5, to: 60.0, kind: Pedestrian),
-    ],
-    // 行人 A* 網格：原點 (x, z)、格數、每格大小（找不到能剛好算出它的規則，照原樣存）
-    pathfinding_grid: (origin: (-110.0, -90.0), width: 106, height: 75, cell_size: 2.0),
-    // 小地圖的道路方塊（自成一套，和世界的路段不同；照原樣存）：沿路方向的中心與長度，寬度與位置取自同名的路
-    minimap_roads: [
-        (street: "中華路", center: -15.0, length: 180.0),
-        (street: "西寧南路", center: -15.0, length: 180.0),
-        (street: "康定路", center: -15.0, length: 180.0),
-        (street: "漢中街", center: 0.0, length: 100.0),
-        (street: "漢口街", center: -10.0, length: 200.0),
-        (street: "武昌街", center: -10.0, length: 200.0),
-        (street: "昆明街", center: -10.0, length: 200.0),
-        (street: "峨嵋街", center: -10.0, length: 200.0),
-        (street: "成都路", center: -10.0, length: 200.0),
-    ],
-    // 有斑馬線的路口：兩條路名（一南北、一東西）
-    crosswalks: [
-        ("漢中街", "峨嵋街"),
-        ("漢中街", "武昌街"),
-        ("漢中街", "成都路"),
-        ("西寧南路", "峨嵋街"),
-        ("西寧南路", "武昌街"),
-        ("西寧南路", "成都路"),
-    ],
-    // 有號誌的路口（每個路口四支燈）
-    signals: [
-        ("西寧南路", "成都路"),
-        ("中華路", "成都路"),
-        ("西寧南路", "漢口街"),
-        ("中華路", "漢口街"),
-    ],
     // NPC 車路線：依序經過的轉角。車道係數乘上車道偏移（扣掉兩側人行道後車行道寬的 1/4）：
-    // ±1 外側車道、±0.5 中間車道、0 道路中線；南北向路 −1 西／+1 東，東西向路 −1 北／+1 南
+    // ±1 外側車道、±0.5 中間車道；南北向路 −1 西／+1 東，東西向路 −1 北／+1 南
+    // 照真實的單行方向排：漢口街往東、成都路往西、西寧南路往南、昆明街往北、峨嵋街西段往東
     npc_routes: [
-        (name: "外圈", corners: [
-            (ns: "西寧南路", ns_lane: -1.0, ew: "成都路", ew_lane: -1.0),
-            (ns: "中華路", ns_lane: 1.0, ew: "成都路", ew_lane: -1.0),
-            (ns: "中華路", ns_lane: 1.0, ew: "漢口街", ew_lane: 1.0),
-            (ns: "西寧南路", ns_lane: -1.0, ew: "漢口街", ew_lane: 1.0),
+        // 漢口街往東 → 中華路往南 → 成都路往西 → 昆明街往北
+        (name: "東環", corners: [
+            (ns: "昆明街", ns_lane: 1.0, ew: "漢口街", ew_lane: 1.0),
+            (ns: "中華路", ns_lane: -1.0, ew: "漢口街", ew_lane: 1.0),
+            (ns: "中華路", ns_lane: -1.0, ew: "成都路", ew_lane: -1.0),
+            (ns: "昆明街", ns_lane: 1.0, ew: "成都路", ew_lane: -1.0),
         ]),
-        (name: "內圈", corners: [
-            (ns: "中華路", ns_lane: -1.0, ew: "成都路", ew_lane: 1.0),
-            (ns: "西寧南路", ns_lane: 1.0, ew: "成都路", ew_lane: 1.0),
-            (ns: "西寧南路", ns_lane: 1.0, ew: "漢口街", ew_lane: -1.0),
-            (ns: "中華路", ns_lane: -1.0, ew: "漢口街", ew_lane: -1.0),
+        // 漢口街往東 → 西寧南路往南 → 成都路往西 → 康定路往北
+        (name: "西環", corners: [
+            (ns: "康定路", ns_lane: 1.0, ew: "漢口街", ew_lane: -1.0),
+            (ns: "西寧南路", ns_lane: -1.0, ew: "漢口街", ew_lane: -1.0),
+            (ns: "西寧南路", ns_lane: -1.0, ew: "成都路", ew_lane: 1.0),
+            (ns: "康定路", ns_lane: 1.0, ew: "成都路", ew_lane: 1.0),
         ]),
+        // 中華路雙向：東側往北、西側往南，兩端迴轉
         (name: "中華路", corners: [
             (ns: "中華路", ns_lane: 0.5, ew: "成都路", ew_lane: 1.0),
             (ns: "中華路", ns_lane: 0.5, ew: "漢口街", ew_lane: -1.0),
             (ns: "中華路", ns_lane: -0.5, ew: "漢口街", ew_lane: -1.0),
             (ns: "中華路", ns_lane: -0.5, ew: "成都路", ew_lane: 1.0),
         ]),
-        (name: "成都路西段", corners: [
-            (ns: "康定路", ns_lane: 0.0, ew: "成都路", ew_lane: -1.0),
-            (ns: "西寧南路", ns_lane: 0.0, ew: "成都路", ew_lane: -1.0),
-            (ns: "西寧南路", ns_lane: 0.0, ew: "成都路", ew_lane: 1.0),
-            (ns: "康定路", ns_lane: 0.0, ew: "成都路", ew_lane: 1.0),
+        // 峨嵋街往東 → 西寧南路往南 → 成都路往西 → 康定路往北
+        (name: "峨嵋環", corners: [
+            (ns: "康定路", ns_lane: 1.0, ew: "峨嵋街", ew_lane: 1.0),
+            (ns: "西寧南路", ns_lane: 1.0, ew: "峨嵋街", ew_lane: 1.0),
+            (ns: "西寧南路", ns_lane: 1.0, ew: "成都路", ew_lane: -1.0),
+            (ns: "康定路", ns_lane: 1.0, ew: "成都路", ew_lane: -1.0),
         ]),
+        // 康定路雙向：東側往北、西側往南，兩端迴轉
         (name: "康定路", corners: [
             (ns: "康定路", ns_lane: 1.0, ew: "成都路", ew_lane: 1.0),
             (ns: "康定路", ns_lane: 1.0, ew: "漢口街", ew_lane: -1.0),
@@ -99,48 +44,17 @@
             (ns: "康定路", ns_lane: -1.0, ew: "成都路", ew_lane: 1.0),
         ]),
     ],
-    // 建築：單一清單，順序＝生成順序（重疊時先蓋先贏，順序一換被略過的就可能換一棟）
-    // Corner：貼兩條路的路緣放在指定的角（ns_side −1 西／+1 東，ew_side −1 北／+1 南），size 是 (寬, 高, 深)
-    // Along：沿著 street 放在兩條橫路中間，size 是 (寬, 深)，高度固定
-    // At：直接給中心座標，size 是 (寬, 高, 深)
-    buildings: [
-        Corner(name: "萬年大樓", ns: "西寧南路", ns_side: -1.0, ew: "峨嵋街", ew_side: -1.0, size: (20.0, 28.0, 15.0)),
-        Corner(name: "獅子林", ns: "西寧南路", ns_side: -1.0, ew: "武昌街", ew_side: -1.0, size: (22.0, 24.0, 22.0)),
-        Corner(name: "電影公園", ns: "西寧南路", ns_side: -1.0, ew: "昆明街", ew_side: -1.0, size: (23.0, 4.0, 18.0)),
-        Corner(name: "Don Don Donki", ns: "西寧南路", ns_side: 1.0, ew: "武昌街", ew_side: 1.0, size: (28.0, 35.0, 22.0)),
-        Corner(name: "誠品西門", ns: "漢中街", ns_side: -1.0, ew: "峨嵋街", ew_side: -1.0, size: (18.0, 20.0, 16.0)),
-        Corner(name: "誠品武昌", ns: "漢中街", ns_side: -1.0, ew: "武昌街", ew_side: 1.0, size: (14.0, 18.0, 14.0)),
-        Corner(name: "Uniqlo", ns: "漢中街", ns_side: 1.0, ew: "峨嵋街", ew_side: -1.0, size: (12.0, 15.0, 12.0)),
-        Corner(name: "H&M", ns: "漢中街", ns_side: 1.0, ew: "成都路", ew_side: -1.0, size: (14.0, 18.0, 14.0)),
-        Corner(name: "捷運6號出口", ns: "中華路", ns_side: -1.0, ew: "成都路", ew_side: -1.0, size: (12.0, 8.0, 12.0)),
-        Corner(name: "西門紅樓", ns: "中華路", ns_side: -1.0, ew: "成都路", ew_side: 1.0, size: (22.0, 14.0, 22.0)),
-        Corner(name: "錢櫃KTV", ns: "中華路", ns_side: 1.0, ew: "成都路", ew_side: -1.0, size: (16.0, 22.0, 16.0)),
-        Corner(name: "鴨肉扁", ns: "中華路", ns_side: -1.0, ew: "武昌街", ew_side: 1.0, size: (10.0, 8.0, 10.0)),
-        Corner(name: "新光三越", ns: "中華路", ns_side: -1.0, ew: "峨嵋街", ew_side: -1.0, size: (18.0, 28.0, 16.0)),
-        Corner(name: "遠東百貨", ns: "中華路", ns_side: 1.0, ew: "漢口街", ew_side: 1.0, size: (20.0, 25.0, 18.0)),
-        Corner(name: "商業大樓A", ns: "中華路", ns_side: 1.0, ew: "武昌街", ew_side: -1.0, size: (14.0, 20.0, 12.0)),
-        Corner(name: "西門國小", ns: "康定路", ns_side: 1.0, ew: "漢口街", ew_side: 1.0, size: (28.0, 12.0, 23.0)),
-        Corner(name: "7-ELEVEN", ns: "康定路", ns_side: 1.0, ew: "峨嵋街", ew_side: -1.0, size: (12.0, 10.0, 12.0)),
-        Corner(name: "全家便利", ns: "西寧南路", ns_side: 1.0, ew: "漢口街", ew_side: 1.0, size: (10.0, 8.0, 10.0)),
-        Corner(name: "麥當勞", ns: "漢中街", ns_side: -1.0, ew: "漢口街", ew_side: 1.0, size: (14.0, 12.0, 12.0)),
-        Corner(name: "摩斯漢堡", ns: "漢中街", ns_side: 1.0, ew: "漢口街", ew_side: 1.0, size: (10.0, 10.0, 10.0)),
-        Corner(name: "大創", ns: "康定路", ns_side: 1.0, ew: "成都路", ew_side: 1.0, size: (12.0, 10.0, 12.0)),
-        Corner(name: "彈珠台", ns: "康定路", ns_side: 1.0, ew: "成都路", ew_side: -1.0, size: (14.0, 12.0, 14.0)),
-        Along(name: "阿宗麵線", street: "成都路", side: -1.0, between: ("西寧南路", "漢中街"), size: (8.0, 6.0)),
-        Along(name: "KFC", street: "漢中街", side: -1.0, between: ("峨嵋街", "成都路"), size: (6.0, 6.0)),
-        Along(name: "小吃街", street: "峨嵋街", side: 1.0, between: ("西寧南路", "漢中街"), size: (5.0, 5.0)),
-        At(name: "統一元氣館", pos: (50.0, 15.0, 25.0), size: (16.0, 30.0, 14.0)),
-        At(name: "國賓影城", pos: (41.0, 16.0, -68.0), size: (22.0, 32.0, 18.0)),
-        At(name: "樂聲影城", pos: (36.0, 14.0, -34.0), size: (18.0, 28.0, 16.0)),
-        At(name: "日新威秀", pos: (59.0, 15.0, -62.0), size: (20.0, 30.0, 20.0)),
-        At(name: "湯姆熊", pos: (40.0, 10.0, -64.0), size: (18.0, 20.0, 15.0)),
-        At(name: "肯德基", pos: (-20.0, 6.0, 33.0), size: (10.0, 12.0, 10.0)),
-        At(name: "50嵐", pos: (14.0, 4.0, 33.0), size: (6.0, 8.0, 6.0)),
-        At(name: "夾娃娃機", pos: (26.0, 5.0, 33.0), size: (8.0, 10.0, 8.0)),
-        At(name: "潮牌店", pos: (28.0, 7.0, -10.0), size: (10.0, 14.0, 10.0)),
-        At(name: "古著店", pos: (40.0, 6.0, -10.0), size: (8.0, 12.0, 8.0)),
-        At(name: "球鞋專賣", pos: (52.0, 7.5, 14.0), size: (12.0, 15.0, 12.0)),
-        At(name: "刺青店", pos: (20.0, 6.0, -17.0), size: (8.0, 12.0, 8.0)),
-        At(name: "潮流刺青", pos: (30.0, 5.0, -17.0), size: (6.0, 10.0, 6.0)),
+    // 要蓋出來的地標：footprint 是 ximending_osm.ron 裡的輪廓名稱，name 是遊戲裡的名稱。
+    // 公共與歷史地標、大樓名用真名；商業品牌用諧仿名。輪廓沒標樓層的才給 floors；
+    // 正面預設取臨街的那一面，紅樓（朝北、面成都路）和天后宮（朝南、面成都路）退縮在街廓裡，自己指定
+    landmarks: [
+        (footprint: "西門紅樓", name: "西門紅樓", facing: Some(North)),
+        (footprint: "台北天后宮", name: "台北天后宮", floors: Some(2), facing: Some(South)),
+        (footprint: "萬年大樓", name: "萬年大樓"),
+        (footprint: "誠品生活", name: "成品生活"),
+        (footprint: "獅子林", name: "獅子林大樓"),
+        (footprint: "in89", name: "in87 影城", floors: Some(6)),
+        (footprint: "西門町派出所", name: "西門町派出所"),
+        (footprint: "峨嵋停車場", name: "峨嵋停車場"),
     ],
 )

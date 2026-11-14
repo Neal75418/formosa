@@ -9,7 +9,7 @@ use crate::core::{WeatherState, WeatherType};
 use crate::pedestrian::behavior::{
     BehaviorType, DailyBehavior, PointOfInterestType, PointsOfInterest, ShelterSeeker,
 };
-use crate::pedestrian::components::{PedState, Pedestrian, PedestrianState};
+use crate::pedestrian::components::{PedState, Pedestrian, PedestrianPaths, PedestrianState};
 use crate::pedestrian::pathfinding::AStarPath;
 
 // ============================================================================
@@ -25,6 +25,19 @@ const SHOP_FALLBACK_SEARCH_RADIUS: f32 = 50.0;
 /// 庇護點到達距離平方 (2.0²)
 const SHELTER_ARRIVAL_SQ: f32 = 4.0;
 
+/// 沒有合適的興趣點時，從這麼近以內的路徑點裡隨機挑一個當目標
+const WANDER_RADIUS: f32 = 60.0;
+
+/// 離 pos 不超過 `WANDER_RADIUS` 的行人路徑點
+pub(crate) fn wander_targets(paths: &PedestrianPaths, pos: Vec3) -> Vec<Vec3> {
+    paths
+        .sidewalk_paths
+        .iter()
+        .flat_map(|path| path.waypoints.iter().copied())
+        .filter(|waypoint| waypoint.distance_squared(pos) <= WANDER_RADIUS * WANDER_RADIUS)
+        .collect()
+}
+
 // ============================================================================
 // 日常行為系統
 // ============================================================================
@@ -33,6 +46,7 @@ const SHELTER_ARRIVAL_SQ: f32 = 4.0;
 pub fn daily_behavior_init_system(
     mut commands: Commands,
     pois: Option<Res<PointsOfInterest>>,
+    paths: Res<PedestrianPaths>,
     new_peds: Query<(Entity, &Transform), (With<Pedestrian>, Without<DailyBehavior>)>,
 ) {
     let mut rng = rand::rng();
@@ -60,14 +74,13 @@ pub fn daily_behavior_init_system(
                 None
             };
 
-            // 如果找到興趣點，設為目標；否則使用隨機位置
-            let target = goal.unwrap_or_else(|| {
-                Vec3::new(
-                    rng.random_range(-30.0..30.0),
-                    0.25,
-                    rng.random_range(-30.0..30.0),
-                )
-            });
+            // 如果找到興趣點，設為目標；否則隨機挑一個附近的路徑點；都沒有就照原路線走
+            let nearby = wander_targets(&paths, transform.translation);
+            let Some(target) = goal.or_else(|| {
+                (!nearby.is_empty()).then(|| nearby[rng.random_range(0..nearby.len())])
+            }) else {
+                continue;
+            };
 
             commands.entity(entity).insert(AStarPath {
                 waypoints: Vec::new(),
@@ -396,5 +409,37 @@ fn select_next_behavior(rng: &mut impl Rng, pos: Vec3, pois: &PointsOfInterest) 
         BehaviorType::Chatting
     } else {
         BehaviorType::Walking
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pedestrian::components::SidewalkPath;
+
+    #[test]
+    fn wander_targets_are_the_waypoints_within_60m() {
+        let at = |x: f32, z: f32| Vec3::new(x, 0.25, z);
+        let paths = PedestrianPaths {
+            sidewalk_paths: vec![
+                SidewalkPath::new("甲", vec![at(0.0, 0.0), at(60.0, 0.0), at(61.0, 0.0)], true),
+                SidewalkPath::new("乙", vec![at(0.0, -30.0), at(50.0, 50.0)], true),
+            ],
+        };
+        assert_eq!(
+            wander_targets(&paths, at(0.0, 0.0)),
+            [at(0.0, 0.0), at(60.0, 0.0), at(0.0, -30.0)]
+        );
+    }
+
+    #[test]
+    fn a_pedestrian_anywhere_on_a_ximending_street_has_somewhere_to_wander() {
+        let layout = crate::world::ximending_layout();
+        let paths = crate::pedestrian::systems::lifecycle::pedestrian_paths(&layout);
+        for path in &paths.sidewalk_paths {
+            for waypoint in &path.waypoints {
+                assert!(wander_targets(&paths, *waypoint).len() > 1, "{waypoint}");
+            }
+        }
     }
 }

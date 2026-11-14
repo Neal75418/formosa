@@ -459,10 +459,10 @@ pub fn spawn_initial_traffic(
 
     // 路線由地圖資料推算（路口加減車道偏移）
     let route = |name: &str| Arc::new(layout.route(name).points.clone());
-    let route_outer = route("外圈");
-    let route_inner = route("內圈");
+    let route_east = route("東環");
+    let route_west = route("西環");
     let route_zhonghua = route("中華路");
-    let route_chengdu = route("成都路西段");
+    let route_emei = route("峨嵋環");
     let route_kangding = route("康定路");
 
     // 車輛顏色池
@@ -479,21 +479,21 @@ pub fn spawn_initial_traffic(
     // 生成配置 (位置, 類型, 顏色, 起始索引, 路徑)
     // ★ 減少車輛數量避免相撞，每條路線只放 1 台
     let spawn_configs = [
-        // === 路線 A：外圈（逆時針）- 計程車 ===
+        // === 路線 A：東環（漢口街→中華路→成都路→昆明街）- 計程車 ===
         (
-            route_outer[0],
+            route_east[0],
             VehicleType::Taxi,
             Color::srgb(1.0, 0.8, 0.0),
             0,
-            Arc::clone(&route_outer),
+            Arc::clone(&route_east),
         ),
-        // === 路線 B：內圈（順時針）- 公車 ===
+        // === 路線 B：西環（漢口街→西寧南路→成都路→康定路）- 公車 ===
         (
-            route_inner[0],
+            route_west[0],
             VehicleType::Bus,
             Color::srgb(0.2, 0.4, 0.8),
             0,
-            Arc::clone(&route_inner),
+            Arc::clone(&route_west),
         ),
         // === 路線 C：中華路（U 型迴轉）===
         (
@@ -503,13 +503,13 @@ pub fn spawn_initial_traffic(
             0,
             Arc::clone(&route_zhonghua),
         ),
-        // === 路線 D：成都路西段（U 型迴轉）===
+        // === 路線 D：峨嵋環（峨嵋街→西寧南路→成都路→康定路）===
         (
-            route_chengdu[0],
+            route_emei[0],
             VehicleType::Car,
             car_colors[3],
             0,
-            Arc::clone(&route_chengdu),
+            Arc::clone(&route_emei),
         ),
         // === 路線 E：康定路（U 型迴轉）===
         (

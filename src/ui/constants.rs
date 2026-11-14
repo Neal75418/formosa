@@ -336,8 +336,6 @@ pub const TEXT_MUTED: Color = Color::srgba(0.5, 0.5, 0.55, 0.8);
 pub const PANEL_BORDER_GRAY: Color = Color::srgba(0.3, 0.3, 0.35, 0.4);
 /// 綠色地圖區塊
 pub const MAP_AREA_GREEN: Color = Color::srgba(0.3, 0.4, 0.3, 0.1);
-/// 誠品綠
-pub const ESLITE_GREEN: Color = Color::srgb(0.2, 0.35, 0.25);
 
 // ============================================================================
 // 小地圖 & 全屏地圖尺寸

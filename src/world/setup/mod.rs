@@ -27,7 +27,6 @@ use crate::core::COLLISION_GROUP_STATIC;
 // ============================================================================
 // 本模組 (super::)
 // ============================================================================
-use super::constants::BuildingTracker;
 use super::{MapLayout, Moon, Sun, WorldMaterials};
 
 /// 場景建構入口 — 依序初始化各子系統
@@ -42,9 +41,6 @@ pub fn setup_world(
     let world_mats = WorldMaterials::new(&mut materials);
     commands.insert_resource(world_mats.clone());
 
-    // === 初始化建築物重疊追蹤器 ===
-    let mut building_tracker = BuildingTracker::new();
-
     setup_camera_and_lighting(&mut commands, &mut meshes, &mut materials);
     setup_ground(&mut commands, &mut meshes, &mut materials, &layout);
     roads_layout::setup_roads(
@@ -54,20 +50,9 @@ pub fn setup_world(
         &asset_server,
         &layout,
     );
-    buildings_layout::setup_buildings(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &mut building_tracker,
-        &layout,
-    );
+    buildings_layout::setup_buildings(&mut commands, &mut meshes, &mut materials, &layout);
     vehicles_spawn::setup_player_and_vehicles(&mut commands, &mut meshes, &mut materials, &layout);
-    buildings_layout::setup_neon_signs(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &building_tracker,
-    );
+    buildings_layout::setup_neon_signs(&mut commands, &mut meshes, &mut materials, &layout);
     street_elements::setup_street_furniture(&mut commands, &mut meshes, &mut materials, &layout);
     street_elements::setup_zebra_crossings(&mut commands, &mut meshes, &world_mats, &layout);
     street_elements::setup_special_elements(&mut commands, &mut meshes, &mut materials, &layout);

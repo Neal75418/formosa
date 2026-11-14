@@ -114,6 +114,20 @@ pub fn spawn_rain_drops(
         });
 }
 
+/// 雨跟著鏡頭走：雨滴的位置是相對 `RainSystem` 的，把它搬到鏡頭的正下方，整片雨就在鏡頭周圍
+pub fn rain_follows_camera(
+    camera_query: Query<&Transform, (With<crate::camera::GameCamera>, Without<RainSystem>)>,
+    mut rain_query: Query<&mut Transform, With<RainSystem>>,
+) {
+    let Ok(camera) = camera_query.single() else {
+        return;
+    };
+    for mut rain in &mut rain_query {
+        rain.translation.x = camera.translation.x;
+        rain.translation.z = camera.translation.z;
+    }
+}
+
 /// 更新雨滴位置
 pub fn update_rain_drops(
     time: Res<Time>,
@@ -229,6 +243,7 @@ pub fn spawn_rain_puddles(
     puddle_query: Query<Entity, With<PuddleSystem>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    layout: Res<crate::world::MapLayout>,
 ) {
     let should_have_puddles = weather.weather_type.has_rain()
         || (weather.is_transitioning && weather.target_weather.has_rain());
@@ -271,23 +286,8 @@ pub fn spawn_rain_puddles(
             use rand::Rng;
             let mut rng = rand::rng();
 
-            // 在徒步區和道路上生成水坑
-            // 徒步區: X ∈ [-30, 30], Z ∈ [-50, 20]
-            // 道路: 中華路 X=75, 西寧南路 X=-50
-            let puddle_positions = [
-                // 徒步區水坑
-                Vec3::new(5.0, 0.01, -10.0),
-                Vec3::new(-8.0, 0.01, 5.0),
-                Vec3::new(15.0, 0.01, -25.0),
-                Vec3::new(-12.0, 0.01, 10.0),
-                Vec3::new(0.0, 0.01, -35.0),
-                Vec3::new(20.0, 0.01, 0.0),
-                // 道路水坑
-                Vec3::new(70.0, 0.01, 20.0),
-                Vec3::new(80.0, 0.01, -30.0),
-                Vec3::new(-48.0, 0.01, 15.0),
-                Vec3::new(-52.0, 0.01, -20.0),
-            ];
+            // 積水的位置沿著路網推算
+            let puddle_positions = crate::world::puddle_positions(&layout);
 
             for base_pos in puddle_positions {
                 // 隨機偏移
@@ -436,5 +436,29 @@ pub fn lightning_visual_effect(
     // 閃電時太陽光瞬間增強
     for mut sun in &mut sun_query {
         sun.illuminance += lightning.flash_intensity * 30000.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::GameCamera;
+
+    #[test]
+    fn rain_stays_above_the_camera() {
+        // 鏡頭走到地圖西北角，整片雨（相對 RainSystem 排開的雨滴）跟著過去；高度不動
+        let mut app = App::new();
+        app.add_systems(Update, rain_follows_camera);
+        app.world_mut()
+            .spawn((GameCamera, Transform::from_xyz(-300.0, 12.0, -150.0)));
+        let rain = app
+            .world_mut()
+            .spawn((RainSystem, Transform::from_xyz(0.0, 3.0, 0.0)))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(rain).unwrap().translation,
+            Vec3::new(-300.0, 3.0, -150.0)
+        );
     }
 }

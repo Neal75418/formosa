@@ -2,12 +2,9 @@
 
 use bevy::prelude::*;
 
-use crate::world::constants::ROAD_Y;
+use crate::world::constants::{PAVING_LIFT, ROAD_Y};
 use crate::world::roads::{spawn_road_segment, RoadType};
 use crate::world::{MapLayout, RoadAxis, RoadKind};
-
-/// 徒步區鋪面比車行道高的距離
-const PAVING_LIFT: f32 = 0.15;
 
 /// 道路材質與道路網格生成
 pub(super) fn setup_roads(

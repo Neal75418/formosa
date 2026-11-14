@@ -5,6 +5,7 @@ use super::save_loader::*;
 use super::systems::*;
 use crate::combat::WeaponType;
 use crate::core::WeatherType;
+use bevy::prelude::Vec3;
 use std::path::PathBuf;
 
 // ============================================================================
@@ -465,8 +466,86 @@ fn test_world_save_data_destroyed_ids_backward_compat() {
 }
 
 #[test]
-fn test_save_version_bumped_to_3() {
-    assert_eq!(SAVE_VERSION, 3);
+fn test_save_version_bumped_for_the_new_map() {
+    assert_eq!(SAVE_VERSION, 4);
+    assert_eq!(MAP_REBUILD_SAVE_VERSION, 4);
+}
+
+/// 一份在車上、有已破壞物件的存檔
+fn save_from_version(version: u32) -> SaveData {
+    let mut data = SaveData {
+        version,
+        ..Default::default()
+    };
+    data.player.position = [30.0, 0.7, -40.0];
+    data.player.rotation_y = 1.5;
+    data.player.in_vehicle = true;
+    data.player.current_vehicle_id = Some(2);
+    data.player.cash = 1234;
+    data.world.destroyed_object_ids = vec![3, 7];
+    data
+}
+
+#[test]
+fn old_map_save_moves_the_player_to_spawn_on_foot() {
+    let spawn = Vec3::new(5.0, 0.7, -5.0);
+    let migrated = migrate_old_map_save(save_from_version(3), spawn);
+    assert_eq!(migrated.player.position, [5.0, 0.7, -5.0]);
+    assert_eq!(migrated.player.rotation_y, 0.0);
+    assert!(!migrated.player.in_vehicle);
+    assert_eq!(migrated.player.current_vehicle_id, None);
+}
+
+#[test]
+fn loading_an_old_map_save_puts_the_player_at_the_map_spawn() {
+    // 讀檔任務完成、交給下一步套用之前，舊地圖的存檔已經搬到新地圖的出生點
+    use bevy::prelude::App;
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
+
+    let mut app = App::new();
+    crate::world::install_map(&mut app);
+    app.init_resource::<SaveManager>()
+        .init_resource::<SaveTaskTracker>()
+        .add_systems(bevy::prelude::Update, poll_load_task);
+    let old_save = save_from_version(3);
+    let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move { Ok(old_save) });
+    app.world_mut().resource_mut::<SaveTaskTracker>().load_task = Some(task);
+    // 任務在別的執行緒跑：輪詢到它完成為止
+    for _ in 0..400 {
+        app.update();
+        if app
+            .world()
+            .resource::<SaveTaskTracker>()
+            .pending_load_data
+            .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let tracker = app.world().resource::<SaveTaskTracker>();
+    let loaded = tracker.pending_load_data.as_ref().expect("讀檔任務完成");
+    let spawn = crate::world::ximending_layout().spawn;
+    assert_eq!(loaded.player.position, [spawn.x, 0.7, spawn.y]);
+    assert!(!loaded.player.in_vehicle);
+    assert_eq!(loaded.world.destroyed_object_ids, [] as [u32; 0]);
+}
+
+#[test]
+fn old_map_save_forgets_destroyed_objects_but_keeps_the_rest() {
+    let migrated = migrate_old_map_save(save_from_version(3), Vec3::ZERO);
+    assert_eq!(migrated.world.destroyed_object_ids, [] as [u32; 0]);
+    assert_eq!(migrated.player.cash, 1234);
+}
+
+#[test]
+fn current_map_save_is_left_alone() {
+    let migrated = migrate_old_map_save(save_from_version(MAP_REBUILD_SAVE_VERSION), Vec3::ZERO);
+    assert_eq!(migrated.player.position, [30.0, 0.7, -40.0]);
+    assert_eq!(migrated.player.rotation_y, 1.5);
+    assert!(migrated.player.in_vehicle);
+    assert_eq!(migrated.player.current_vehicle_id, Some(2));
+    assert_eq!(migrated.world.destroyed_object_ids, [3, 7]);
 }
 
 #[test]

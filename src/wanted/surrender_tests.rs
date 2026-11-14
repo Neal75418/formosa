@@ -29,6 +29,7 @@ fn surrender_app() -> (App, Entity) {
         })
         .add_message::<ArrestEvent>()
         .add_message::<ArrestComplete>();
+    crate::world::install_map(&mut app);
     let player = app
         .world_mut()
         .spawn((
@@ -161,6 +162,37 @@ fn processing_the_arrest_puts_the_hands_down() {
     assert!(!state.being_arrested);
     assert_eq!(state.arrest_progress, 0.0);
     assert_eq!(app.world().resource::<WantedLevel>().stars, 0);
+}
+
+#[test]
+fn the_arrested_player_is_released_in_front_of_the_police_station() {
+    let (mut app, player) = surrender_app();
+    raise_hands(&mut app, player);
+    arrest_in_progress(&mut app, player, 1.0);
+    let officer = surrender_state(&app, player)
+        .arresting_officer
+        .expect("有逮捕的警察");
+    app.world_mut().write_message(ArrestEvent {
+        target: player,
+        officer,
+        arrest_type: ArrestType::PlayerSurrender,
+    });
+    app.world_mut()
+        .run_system_once(handle_arrest_event_system)
+        .expect("跑得起來");
+    let layout = app.world().resource::<crate::world::MapLayout>();
+    let station = layout.building("西門町派出所");
+    let released = app
+        .world()
+        .get::<Transform>(player)
+        .expect("有玩家")
+        .translation;
+    // 站在派出所正面（朝東、面康定路）外 3 m、離地 1 m
+    assert_eq!(station.facing, crate::world::Side::East);
+    let front = station.rect().max.x;
+    assert!((released.x - (front + 3.0)).abs() < 1e-3, "{released}");
+    assert!((released.z - station.pos.z).abs() < 1e-3, "{released}");
+    assert_eq!(released.y, 1.0);
 }
 
 #[test]

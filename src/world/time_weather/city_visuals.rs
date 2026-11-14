@@ -164,6 +164,9 @@ pub fn update_building_windows(
     }
 }
 
+/// 招牌光源離發光面的距離
+const NEON_LIGHT_DISTANCE: f32 = 1.0;
+
 /// 生成霓虹燈招牌
 /// 在指定位置生成一個發光的招牌
 pub fn spawn_neon_sign(
@@ -171,6 +174,7 @@ pub fn spawn_neon_sign(
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     position: Vec3,
+    yaw: f32,   // 繞 Y 軸的角度；0 是發光面朝南（+Z）
     size: Vec3, // (width, height, depth)
     text: &str, // 招牌文字（目前僅用於識別）
     neon_config: NeonSign,
@@ -195,7 +199,7 @@ pub fn spawn_neon_sign(
     // 生成招牌實體
     commands
         .spawn((
-            Transform::from_translation(position),
+            Transform::from_translation(position).with_rotation(Quat::from_rotation_y(yaw)),
             GlobalTransform::default(),
             Visibility::default(),
             Name::new(format!("NeonSign_{text}")),
@@ -221,7 +225,7 @@ pub fn spawn_neon_sign(
                 neon_config,
             ));
 
-            // 招牌光源（照亮周圍）
+            // 招牌光源（照亮周圍）：放在發光面前方。招牌貼著牆掛，放在後面會落在牆裡
             parent.spawn((
                 PointLight {
                     color,
@@ -231,7 +235,7 @@ pub fn spawn_neon_sign(
                     shadows_enabled: false,
                     ..default()
                 },
-                Transform::from_xyz(0.0, 0.0, -1.0),
+                Transform::from_xyz(0.0, 0.0, size.z / 2.0 + NEON_LIGHT_DISTANCE),
                 GlobalTransform::default(),
             ));
         });

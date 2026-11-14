@@ -545,11 +545,13 @@ mod tests {
         app.init_resource::<WeatherState>()
             .init_resource::<VehicleConfig>()
             .add_systems(Update, npc_vehicle_motion_system);
+        // 四邊各一台在邊界外 0.5 m 的車
+        let b = app.world().resource::<crate::world::MapBounds>().clone();
         let starts = [
-            Vec3::new(109.5, 0.5, 0.0),
-            Vec3::new(-119.5, 0.5, 0.0),
-            Vec3::new(0.0, 0.5, 64.5),
-            Vec3::new(0.0, 0.5, -94.5),
+            Vec3::new(b.max_x + 0.5, 0.5, 0.0),
+            Vec3::new(b.min_x - 0.5, 0.5, 0.0),
+            Vec3::new(0.0, 0.5, b.max_z + 0.5),
+            Vec3::new(0.0, 0.5, b.min_z - 0.5),
         ];
         let ids: Vec<Entity> = starts
             .iter()
@@ -565,9 +567,9 @@ mod tests {
             .collect();
         app.update();
         let pos = |e: Entity| app.world().get::<Transform>(e).unwrap().translation;
-        assert_eq!(pos(ids[0]).x, 109.0);
-        assert_eq!(pos(ids[1]).x, -119.0);
-        assert_eq!(pos(ids[2]).z, 64.0);
-        assert_eq!(pos(ids[3]).z, -94.0);
+        assert_eq!(pos(ids[0]).x, b.max_x);
+        assert_eq!(pos(ids[1]).x, b.min_x);
+        assert_eq!(pos(ids[2]).z, b.max_z);
+        assert_eq!(pos(ids[3]).z, b.min_z);
     }
 }

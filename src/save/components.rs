@@ -52,7 +52,10 @@ impl Default for SaveData {
 }
 
 /// 當前存檔版本
-pub const SAVE_VERSION: u32 = 3;
+pub const SAVE_VERSION: u32 = 4;
+
+/// 換成新西門町地圖的存檔版本：比它舊的存檔，玩家位置與已破壞物件編號記的都是舊地圖
+pub const MAP_REBUILD_SAVE_VERSION: u32 = 4;
 
 /// 玩家存檔資料
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

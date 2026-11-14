@@ -37,7 +37,7 @@ mod fps_counter;
 #[cfg(test)]
 mod map_marker_tests;
 #[cfg(test)]
-mod map_snapshot;
+mod map_rules;
 #[cfg(test)]
 mod phone_tests;
 #[cfg(test)]

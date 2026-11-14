@@ -75,7 +75,7 @@ cargo fmt                    # 格式化
 | 恐慌系統    | `src/pedestrian/panic.rs`                                          |
 | 目擊者系統   | `src/pedestrian/systems/witnesses.rs`                              |
 | 世界生成    | `src/world/setup/`                                                 |
-| 地圖資料    | `src/world/map_data/`（資料檔 `assets/levels/ximending.ron`；快照 `cargo test map_snapshot`；診斷 `cargo test map_diagnostics_report -- --ignored --nocapture`） |
+| 地圖資料    | `src/world/map_data/`（資料檔在 `assets/levels/`：`ximending_osm.ron` 是 OpenStreetMap 衍生資料，由 `tools/map/ximending_osm.py --ron` 產生、不手改；`ximending.ron` 是自創內容。規則檢查 `cargo test map_rules`） |
 | 天氣效果    | `src/world/time_weather/weather_effects.rs`（雨、積水、閃電）              |
 | 天空與霧    | `src/world/time_weather/sky.rs`（天空盒、地平線同色的距離霧、月亮淡出）         |
 | 可破壞物件   | `src/environment/systems.rs`                                       |

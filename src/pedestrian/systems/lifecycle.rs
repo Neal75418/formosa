@@ -23,7 +23,7 @@ use crate::pedestrian::components::{
 use crate::pedestrian::panic::PanicState;
 use crate::pedestrian::pathfinding::AStarPath;
 use crate::player::Player;
-use crate::world::MapLayout;
+use crate::world::{sidewalk_lines, MapLayout};
 
 /// 最小生成距離平方 (15.0²)
 const MIN_SPAWN_DISTANCE_SQ: f32 = 225.0;
@@ -41,98 +41,56 @@ pub fn setup_pedestrian_visuals(
     commands.insert_resource(PedestrianVisuals::new(&mut meshes, &mut materials));
 }
 
+/// 行人路線上相鄰路徑點的間距
+const WAYPOINT_SPACING: f32 = 20.0;
+/// 行人路徑點的高度
+const WAYPOINT_Y: f32 = 0.25;
+
+/// 行人路徑：每段路的兩側各一條（往返），由路網推算
+pub(crate) fn pedestrian_paths(layout: &MapLayout) -> PedestrianPaths {
+    PedestrianPaths {
+        sidewalk_paths: sidewalk_lines(&layout.segments, WAYPOINT_SPACING)
+            .into_iter()
+            .map(|line| {
+                let waypoints = line
+                    .points
+                    .iter()
+                    .map(|p| Vec3::new(p.x, WAYPOINT_Y, p.y))
+                    .collect();
+                SidewalkPath::new(&line.name, waypoints, true)
+            })
+            .collect(),
+    }
+}
+
 /// 初始化行人路徑
-pub fn setup_pedestrian_paths(mut commands: Commands) {
-    let paths = PedestrianPaths {
-        sidewalk_paths: vec![
-            // 漢中街徒步區（南北向）- 東側
-            SidewalkPath::new(
-                "漢中街東",
-                vec![
-                    Vec3::new(8.0, 0.25, -55.0),
-                    Vec3::new(8.0, 0.25, -35.0),
-                    Vec3::new(8.0, 0.25, -15.0),
-                    Vec3::new(8.0, 0.25, 5.0),
-                    Vec3::new(8.0, 0.25, 25.0),
-                    Vec3::new(8.0, 0.25, 40.0),
-                ],
-                true, // 往返
-            ),
-            // 漢中街徒步區（南北向）- 西側
-            SidewalkPath::new(
-                "漢中街西",
-                vec![
-                    Vec3::new(-8.0, 0.25, 40.0),
-                    Vec3::new(-8.0, 0.25, 20.0),
-                    Vec3::new(-8.0, 0.25, 0.0),
-                    Vec3::new(-8.0, 0.25, -20.0),
-                    Vec3::new(-8.0, 0.25, -40.0),
-                    Vec3::new(-8.0, 0.25, -55.0),
-                ],
-                true,
-            ),
-            // 峨嵋街徒步區（東西向）- 北側
-            SidewalkPath::new(
-                "峨嵋街北",
-                vec![
-                    Vec3::new(-35.0, 0.25, 8.0),
-                    Vec3::new(-15.0, 0.25, 8.0),
-                    Vec3::new(5.0, 0.25, 8.0),
-                    Vec3::new(25.0, 0.25, 8.0),
-                ],
-                true,
-            ),
-            // 峨嵋街徒步區（東西向）- 南側
-            SidewalkPath::new(
-                "峨嵋街南",
-                vec![
-                    Vec3::new(25.0, 0.25, -8.0),
-                    Vec3::new(10.0, 0.25, -8.0),
-                    Vec3::new(-10.0, 0.25, -8.0),
-                    Vec3::new(-30.0, 0.25, -8.0),
-                ],
-                true,
-            ),
-            // 西寧南路人行道（西側）
-            SidewalkPath::new(
-                "西寧南路",
-                vec![
-                    Vec3::new(-57.0, 0.25, -50.0),
-                    Vec3::new(-57.0, 0.25, -30.0),
-                    Vec3::new(-57.0, 0.25, -10.0),
-                    Vec3::new(-57.0, 0.25, 10.0),
-                    Vec3::new(-57.0, 0.25, 30.0),
-                ],
-                true,
-            ),
-            // 武昌街人行道
-            SidewalkPath::new(
-                "武昌街",
-                vec![
-                    Vec3::new(-40.0, 0.25, -45.0),
-                    Vec3::new(-20.0, 0.25, -45.0),
-                    Vec3::new(0.0, 0.25, -45.0),
-                    Vec3::new(20.0, 0.25, -45.0),
-                    Vec3::new(40.0, 0.25, -45.0),
-                ],
-                true,
-            ),
-            // 成都路人行道
-            SidewalkPath::new(
-                "成都路",
-                vec![
-                    Vec3::new(40.0, 0.25, 45.0),
-                    Vec3::new(20.0, 0.25, 45.0),
-                    Vec3::new(0.0, 0.25, 45.0),
-                    Vec3::new(-20.0, 0.25, 45.0),
-                    Vec3::new(-40.0, 0.25, 45.0),
-                ],
-                true,
-            ),
-        ],
-    };
-    commands.insert_resource(paths);
+pub fn setup_pedestrian_paths(mut commands: Commands, layout: Res<MapLayout>) {
+    commands.insert_resource(pedestrian_paths(&layout));
     commands.insert_resource(GunshotTracker::default());
+}
+
+/// 可以生成行人的路徑點 (路徑編號, 點編號)：離玩家的距離平方大於 min_sq、不超過 max_sq
+pub(crate) fn spawn_candidates(
+    paths: &PedestrianPaths,
+    player_pos: Vec3,
+    min_sq: f32,
+    max_sq: f32,
+) -> Vec<(usize, usize)> {
+    paths
+        .sidewalk_paths
+        .iter()
+        .enumerate()
+        .flat_map(|(path_idx, path)| {
+            path.waypoints
+                .iter()
+                .enumerate()
+                .filter(move |(_, waypoint)| {
+                    let dist_sq = waypoint.distance_squared(player_pos);
+                    dist_sq > min_sq && dist_sq <= max_sq
+                })
+                .map(move |(waypoint_idx, _)| (path_idx, waypoint_idx))
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -171,32 +129,17 @@ pub fn pedestrian_spawn_system(
     };
     let player_pos = player_transform.translation;
 
-    // 在玩家附近的路徑上選擇生成點
-    if paths.sidewalk_paths.is_empty() {
-        return;
-    }
-
-    let mut rng = rand::rng();
-
-    // 隨機選擇一條路徑
-    let path_idx = rng.random_range(0..paths.sidewalk_paths.len());
-    let path = &paths.sidewalk_paths[path_idx];
-
-    if path.waypoints.is_empty() {
-        return;
-    }
-
-    // 隨機選擇路徑上的一個起點
-    let start_idx = rng.random_range(0..path.waypoints.len());
-    let spawn_pos = path.waypoints[start_idx];
-
-    // 檢查是否在玩家的生成範圍內 (使用 distance_squared 避免 sqrt)
-    let dist_to_player_sq = spawn_pos.distance_squared(player_pos);
+    // 從離玩家不太近也不太遠的路徑點裡隨機挑一個當生成點
+    // （整張地圖的路徑點很多，先隨機挑再檢查距離的話幾乎都挑不到附近的）
     let spawn_radius_sq = config.spawn_radius * config.spawn_radius;
-    if dist_to_player_sq > spawn_radius_sq || dist_to_player_sq < MIN_SPAWN_DISTANCE_SQ {
-        // 太遠或太近都不生成
+    let candidates = spawn_candidates(&paths, player_pos, MIN_SPAWN_DISTANCE_SQ, spawn_radius_sq);
+    if candidates.is_empty() {
         return;
     }
+    let mut rng = rand::rng();
+    let (path_idx, start_idx) = candidates[rng.random_range(0..candidates.len())];
+    let path = &paths.sidewalk_paths[path_idx];
+    let spawn_pos = path.waypoints[start_idx];
 
     // 生成行人
     spawn_pedestrian(
@@ -543,6 +486,24 @@ pub fn pedestrian_despawn_system(
     }
 }
 
+/// 逃跑範圍四邊各一組往外逃的行人 (位置, 威脅位置)：依序是東、西、南、北，
+/// 每邊先是離邊線 offset 的那個（offset 是正的在界外），再是另一側對稱的那個
+#[cfg(test)]
+pub(crate) fn outward_fleers(flee: Rect, offset: f32) -> Vec<(Vec3, Vec3)> {
+    let x = |x: f32| Vec3::new(x, 0.0, 0.0);
+    let z = |z: f32| Vec3::new(0.0, 0.0, z);
+    [offset, -offset]
+        .map(|d| {
+            [
+                (x(flee.max.x + d), x(flee.max.x + d - 10.0)),
+                (x(flee.min.x - d), x(flee.min.x - d + 10.0)),
+                (z(flee.max.y + d), z(flee.max.y + d - 10.0)),
+                (z(flee.min.y - d), z(flee.min.y - d + 10.0)),
+            ]
+        })
+        .concat()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,35 +536,67 @@ mod tests {
     }
 
     #[test]
+    fn spawn_candidates_are_the_waypoints_at_a_middle_distance() {
+        // 玩家在原點；路徑點離玩家 10、15、20、40、41 m：太近（≤ 15）和太遠（> 40）的不要
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        let paths = PedestrianPaths {
+            sidewalk_paths: vec![
+                SidewalkPath::new("近", vec![at(10.0), at(15.0), at(20.0)], true),
+                SidewalkPath::new("遠", vec![at(-40.0), at(-41.0)], true),
+            ],
+        };
+        assert_eq!(
+            spawn_candidates(&paths, Vec3::ZERO, MIN_SPAWN_DISTANCE_SQ, 40.0 * 40.0),
+            [(0, 2), (1, 0)]
+        );
+    }
+
+    #[test]
+    fn pedestrian_paths_cover_both_sides_of_every_segment() {
+        let layout = crate::world::ximending_layout();
+        let paths = pedestrian_paths(&layout);
+        assert_eq!(paths.sidewalk_paths.len(), layout.segments.len() * 2);
+        for path in &paths.sidewalk_paths {
+            assert!(path.ping_pong && path.waypoints.len() >= 2);
+            assert!(path.waypoints.iter().all(|p| p.y == 0.25));
+        }
+    }
+
+    #[test]
+    fn pedestrians_can_spawn_near_the_player_anywhere_on_the_map() {
+        // 路徑點要涵蓋整張地圖：站在任何一個號誌路口或出生點，附近都挑得到生成點
+        let layout = crate::world::ximending_layout();
+        let paths = pedestrian_paths(&layout);
+        let radius = PedestrianConfig::default().spawn_radius;
+        let spawn = Vec3::new(layout.spawn.x, 0.7, layout.spawn.y);
+        let places = layout
+            .signals
+            .iter()
+            .map(|junction| junction.center + Vec3::Y * 0.7)
+            .chain([spawn]);
+        for player in places {
+            let candidates =
+                spawn_candidates(&paths, player, MIN_SPAWN_DISTANCE_SQ, radius * radius);
+            assert!(!candidates.is_empty(), "{player} 附近挑不到生成點");
+        }
+    }
+
+    #[test]
     fn pedestrians_beyond_map_bounds_are_removed() {
         // 越界線是地圖邊界：界線內 0.5 m 留下、界線外 0.5 m 移除；玩家站在界線上，兩個行人都在 60 m 的消失半徑內
-        let cases = [
-            (
-                Vec3::new(-119.0, 0.0, 0.0),
-                Vec3::new(-118.5, 0.0, 0.0),
-                Vec3::new(-119.5, 0.0, 0.0),
-            ),
-            (
-                Vec3::new(109.0, 0.0, 0.0),
-                Vec3::new(108.5, 0.0, 0.0),
-                Vec3::new(109.5, 0.0, 0.0),
-            ),
-            (
-                Vec3::new(0.0, 0.0, -94.0),
-                Vec3::new(0.0, 0.0, -93.5),
-                Vec3::new(0.0, 0.0, -94.5),
-            ),
-            (
-                Vec3::new(0.0, 0.0, 64.0),
-                Vec3::new(0.0, 0.0, 63.5),
-                Vec3::new(0.0, 0.0, 64.5),
-            ),
+        let b = crate::world::ximending_layout().bounds;
+        // 四邊各一例：(界線上的點, 往界內的方向)
+        let edges = [
+            (Vec3::new(b.min_x, 0.0, 0.0), Vec3::X),
+            (Vec3::new(b.max_x, 0.0, 0.0), Vec3::NEG_X),
+            (Vec3::new(0.0, 0.0, b.min_z), Vec3::Z),
+            (Vec3::new(0.0, 0.0, b.max_z), Vec3::NEG_Z),
         ];
-        for (player, inside, outside) in cases {
+        for (edge, inward) in edges {
             assert_eq!(
-                despawn_survivors(player, &[inside, outside]),
+                despawn_survivors(edge, &[edge + inward * 0.5, edge - inward * 0.5]),
                 [true, false],
-                "{player}"
+                "{edge}"
             );
         }
     }
@@ -620,26 +613,22 @@ mod tests {
     fn flee_target_stays_5m_inside_map_bounds() {
         // 背對威脅逃 20 m 的目標，超出範圍時被夾回；沒超出範圍的照原值
         let patrol = PatrolPath::new(Vec::new());
-        let flee = crate::world::ximending_layout().flee_area();
+        let layout = crate::world::ximending_layout();
+        let flee = layout.flee_area();
+        let b = &layout.bounds;
+        assert_eq!(
+            (flee.min.x, flee.max.x, flee.min.y, flee.max.y),
+            (b.min_x + 5.0, b.max_x - 5.0, b.min_z + 5.0, b.max_z - 5.0)
+        );
         let target = |pos: Vec3, threat: Vec3| {
             get_movement_target(&fleeing_from(threat), pos, &patrol, flee).expect("逃跑一定有目標")
         };
-        assert_eq!(
-            target(Vec3::new(103.0, 0.0, 0.0), Vec3::new(93.0, 0.0, 0.0)).x,
-            104.0
-        );
-        assert_eq!(
-            target(Vec3::new(-109.0, 0.0, 0.0), Vec3::new(-99.0, 0.0, 0.0)).x,
-            -114.0
-        );
-        assert_eq!(
-            target(Vec3::new(0.0, 0.0, 54.0), Vec3::new(0.0, 0.0, 44.0)).z,
-            59.0
-        );
-        assert_eq!(
-            target(Vec3::new(0.0, 0.0, -84.0), Vec3::new(0.0, 0.0, -74.0)).z,
-            -89.0
-        );
+        // 四邊各一個離邊線 1 m、往外逃的行人：目標剛好夾在邊線上
+        let fleers = outward_fleers(flee, -1.0);
+        assert_eq!(target(fleers[0].0, fleers[0].1).x, flee.max.x);
+        assert_eq!(target(fleers[1].0, fleers[1].1).x, flee.min.x);
+        assert_eq!(target(fleers[2].0, fleers[2].1).z, flee.max.y);
+        assert_eq!(target(fleers[3].0, fleers[3].1).z, flee.min.y);
         assert_eq!(
             target(Vec3::new(50.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0)).x,
             70.0
@@ -691,19 +680,11 @@ mod tests {
     #[test]
     fn patrol_flee_direction_clamped_5m_inside_map_bounds() {
         // 移動系統把逃跑範圍傳給 get_movement_target：每邊兩個往外逃的行人，界外 0.5 m 的被夾回、方向反轉，界內 0.5 m 的照樣往外
-        let s = patrol_flee_steps(&[
-            (Vec3::new(104.5, 0.0, 0.0), Vec3::new(94.5, 0.0, 0.0)),
-            (Vec3::new(103.5, 0.0, 0.0), Vec3::new(93.5, 0.0, 0.0)),
-            (Vec3::new(-114.5, 0.0, 0.0), Vec3::new(-104.5, 0.0, 0.0)),
-            (Vec3::new(-113.5, 0.0, 0.0), Vec3::new(-103.5, 0.0, 0.0)),
-            (Vec3::new(0.0, 0.0, 59.5), Vec3::new(0.0, 0.0, 49.5)),
-            (Vec3::new(0.0, 0.0, 58.5), Vec3::new(0.0, 0.0, 48.5)),
-            (Vec3::new(0.0, 0.0, -89.5), Vec3::new(0.0, 0.0, -79.5)),
-            (Vec3::new(0.0, 0.0, -88.5), Vec3::new(0.0, 0.0, -78.5)),
-        ]);
-        assert!(s[0].x < 0.0 && s[1].x > 0.0, "東：{s:?}");
-        assert!(s[2].x > 0.0 && s[3].x < 0.0, "西：{s:?}");
-        assert!(s[4].z < 0.0 && s[5].z > 0.0, "南：{s:?}");
-        assert!(s[6].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
+        let flee = crate::world::ximending_layout().flee_area();
+        let s = patrol_flee_steps(&outward_fleers(flee, 0.5));
+        assert!(s[0].x < 0.0 && s[4].x > 0.0, "東：{s:?}");
+        assert!(s[1].x > 0.0 && s[5].x < 0.0, "西：{s:?}");
+        assert!(s[2].z < 0.0 && s[6].z > 0.0, "南：{s:?}");
+        assert!(s[3].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
     }
 }

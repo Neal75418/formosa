@@ -61,17 +61,36 @@ pub fn handle_load_events(
     }
 }
 
+/// 舊地圖的存檔搬到新地圖：玩家回出生點（步行）、已破壞物件清單丟掉——舊座標與舊編號在新地圖上
+/// 都對不上；金錢、武器、任務進度等其餘內容照用
+pub(super) fn migrate_old_map_save(mut data: SaveData, spawn: Vec3) -> SaveData {
+    if data.version < MAP_REBUILD_SAVE_VERSION {
+        info!(
+            "💾 存檔版本 {} 是舊地圖的存檔：玩家回出生點，已破壞物件清單不還原",
+            data.version
+        );
+        data.player.position = spawn.to_array();
+        data.player.rotation_y = 0.0;
+        data.player.in_vehicle = false;
+        data.player.current_vehicle_id = None;
+        data.world.destroyed_object_ids.clear();
+    }
+    data
+}
+
 /// 輪詢讀檔任務完成狀態
 pub fn poll_load_task(
     mut save_manager: ResMut<SaveManager>,
     mut task_tracker: ResMut<SaveTaskTracker>,
+    layout: Res<crate::world::MapLayout>,
 ) {
     if let Some(ref mut task) = task_tracker.load_task {
         if let Some(result) = future::block_on(future::poll_once(task)) {
             match result {
                 Ok(save_data) => {
                     info!("💾 讀檔完成，等待套用資料");
-                    task_tracker.pending_load_data = Some(save_data);
+                    let spawn = crate::combat::respawn_position(&layout);
+                    task_tracker.pending_load_data = Some(migrate_old_map_save(save_data, spawn));
                 }
                 Err(e) => {
                     error!("讀檔失敗: {:?}", e);

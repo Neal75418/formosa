@@ -57,6 +57,26 @@ impl Default for EntityNamingTimer {
     }
 }
 
+/// 天氣粒子與動態效果：雨滴、積水、閃電
+fn weather_effects_plugin(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            update_weather_transition,
+            spawn_rain_drops,
+            rain_follows_camera,
+            update_rain_drops,
+            cleanup_rain,
+            spawn_rain_puddles,
+            update_rain_puddles,
+            update_lightning,
+            lightning_visual_effect,
+        )
+            .in_set(GameSet::World)
+            .run_if(in_state(AppState::InGame)),
+    );
+}
+
 /// 世界系統插件
 pub struct WorldPlugin;
 
@@ -113,21 +133,7 @@ impl Plugin for WorldPlugin {
                     .run_if(in_state(AppState::InGame)),
             )
             // Update（天氣粒子/動態效果）
-            .add_systems(
-                Update,
-                (
-                    update_weather_transition,
-                    spawn_rain_drops,
-                    update_rain_drops,
-                    cleanup_rain,
-                    spawn_rain_puddles,
-                    update_rain_puddles,
-                    update_lightning,
-                    lightning_visual_effect,
-                )
-                    .in_set(GameSet::World)
-                    .run_if(in_state(AppState::InGame)),
-            )
+            .add_plugins(weather_effects_plugin)
             // Update（室內系統）
             .add_systems(
                 Update,

@@ -7,6 +7,10 @@
 
 use bevy::prelude::*;
 
+use crate::world::{
+    centerline_points, curb_points, nearest_on_street, MapLayout, RoadKind, RoadSegmentSpec,
+};
+
 // ============================================================================
 // 日常行為系統
 // ============================================================================
@@ -138,58 +142,70 @@ pub enum ShelterType {
     Overpass, // 天橋下
 }
 
+/// 興趣點的高度
+const POI_Y: f32 = 0.25;
+/// 徒步街上相鄰商店櫥窗的間距
+const SHOP_WINDOW_SPACING: f32 = 20.0;
+/// 徒步街中線上相鄰長椅的間距
+const BENCH_SPACING: f32 = 60.0;
+/// 拍照點離地標正面的距離
+const PHOTO_SPOT_DISTANCE: f32 = 6.0;
+/// 躲雨的人離地標門口的距離
+const ENTRANCE_DISTANCE: f32 = 1.5;
+/// 車行道旁相鄰騎樓、雨遮的間距
+const AWNING_SPACING: f32 = 90.0;
+/// 公車站所在的路（北側人行道）
+const BUS_STOP_STREET: &str = "成都路";
+/// 公車站所在的街廓：各在這兩條路的中間
+const BUS_STOP_BLOCKS: [(&str, &str); 2] = [("昆明街", "西寧南路"), ("西寧南路", "中華路")];
+
 impl PointsOfInterest {
-    /// 設定西門町行人生成區域；`bus_stop_z` 是公車站所在的人行道中線（成都路北側）
-    pub fn setup_ximending(bus_stop_z: f32) -> Self {
+    /// 西門町的興趣點：位置都從地圖資料推算
+    pub fn for_map(layout: &MapLayout) -> Self {
+        let ground = |p: Vec2| Vec3::new(p.x, POI_Y, p.y);
+        let segments = &layout.segments;
+        let is_pedestrian = |seg: &RoadSegmentSpec| seg.kind == RoadKind::Pedestrian;
+        // 地標正面外、落在路面上的點
+        let landmark_fronts = |distance: f32| -> Vec<Vec3> {
+            layout
+                .buildings
+                .iter()
+                .map(|b| ground(nearest_on_street(b.front_point(distance), segments, 1.0)))
+                .collect()
+        };
+        // 公車站：成都路北側人行道，兩個街廓的中段
+        let bus_stop_z = layout.north_sidewalk_z(BUS_STOP_STREET);
+        let bus_stops = BUS_STOP_BLOCKS.map(|(from, to)| {
+            let x = f32::midpoint(layout.at(from), layout.at(to));
+            ShelterPoint::new(Vec3::new(x, POI_Y, bus_stop_z), ShelterType::BusStop, 6)
+        });
+        // 車行道旁的騎樓、雨遮
+        let awnings = curb_points(segments, |seg| !is_pedestrian(seg), AWNING_SPACING, 1.0)
+            .into_iter()
+            .map(|point| ShelterPoint::new(ground(point.pos), ShelterType::Awning, 4));
+        // 地標門口
+        let entrances = landmark_fronts(ENTRANCE_DISTANCE)
+            .into_iter()
+            .map(|pos| ShelterPoint::new(pos, ShelterType::Building, 4));
         Self {
-            // 商店櫥窗位置（沿街道兩側）
-            shop_windows: vec![
-                // 漢中街東側
-                Vec3::new(12.0, 0.25, -40.0),
-                Vec3::new(12.0, 0.25, -20.0),
-                Vec3::new(12.0, 0.25, 0.0),
-                Vec3::new(12.0, 0.25, 20.0),
-                // 漢中街西側
-                Vec3::new(-12.0, 0.25, -30.0),
-                Vec3::new(-12.0, 0.25, -10.0),
-                Vec3::new(-12.0, 0.25, 10.0),
-                // 峨嵋街
-                Vec3::new(-20.0, 0.25, 12.0),
-                Vec3::new(0.0, 0.25, 12.0),
-                Vec3::new(15.0, 0.25, 12.0),
-            ],
-            // 長椅位置
-            benches: vec![
-                Vec3::new(0.0, 0.25, -25.0),
-                Vec3::new(0.0, 0.25, 15.0),
-                Vec3::new(-25.0, 0.25, 0.0),
-                Vec3::new(20.0, 0.25, 0.0),
-            ],
-            // 拍照點（地標附近）
-            photo_spots: vec![
-                Vec3::new(0.0, 0.25, 0.0),     // 徒步區中心
-                Vec3::new(-30.0, 0.25, -30.0), // 紅樓附近
-                Vec3::new(25.0, 0.25, 25.0),   // 廣場
-            ],
+            // 商店櫥窗：徒步街兩側，貼著立面
+            shop_windows: curb_points(segments, is_pedestrian, SHOP_WINDOW_SPACING, 1.0)
+                .into_iter()
+                .map(|point| ground(point.pos))
+                .collect(),
+            // 長椅：徒步街中線
+            benches: centerline_points(segments, is_pedestrian, BENCH_SPACING)
+                .into_iter()
+                .map(ground)
+                .collect(),
+            // 拍照點：地標正面外幾公尺
+            photo_spots: landmark_fronts(PHOTO_SPOT_DISTANCE),
             // 庇護點（躲雨用）
-            shelters: vec![
-                // 公車站（有遮雨棚）- 移到人行道上
-                ShelterPoint::new(Vec3::new(30.0, 0.25, bus_stop_z), ShelterType::BusStop, 6),
-                ShelterPoint::new(Vec3::new(-30.0, 0.25, bus_stop_z), ShelterType::BusStop, 6),
-                // 便利商店門口（有雨遮）
-                ShelterPoint::new(Vec3::new(-55.0, 0.25, -52.0), ShelterType::Awning, 4),
-                ShelterPoint::new(Vec3::new(55.0, 0.25, -52.0), ShelterType::Awning, 4),
-                // 建築物入口
-                ShelterPoint::new(Vec3::new(-55.0, 0.25, 52.0), ShelterType::Building, 3),
-                ShelterPoint::new(Vec3::new(55.0, 0.25, 52.0), ShelterType::Building, 3),
-                ShelterPoint::new(Vec3::new(0.0, 0.25, 52.0), ShelterType::Building, 5),
-                // 商店騎樓
-                ShelterPoint::new(Vec3::new(-25.0, 0.25, -52.0), ShelterType::Awning, 4),
-                ShelterPoint::new(Vec3::new(25.0, 0.25, -52.0), ShelterType::Awning, 4),
-                ShelterPoint::new(Vec3::new(0.0, 0.25, -52.0), ShelterType::Awning, 4),
-                // 停車場入口
-                ShelterPoint::new(Vec3::new(-40.0, 0.25, 22.0), ShelterType::Overpass, 8),
-            ],
+            shelters: bus_stops
+                .into_iter()
+                .chain(awnings)
+                .chain(entrances)
+                .collect(),
         }
     }
 

@@ -3,14 +3,15 @@
 use bevy::prelude::*;
 
 use super::file::{
-    BuildingEntry, GridSpec, MapFile, MinimapRoadSpec, RoadAxis, RoadKind, RoadSegmentSpec,
+    FootprintSpec, LandmarkSpec, MapFile, OsmFile, RectSpec, RoadAxis, RoadKind, RoadSegmentSpec,
     RouteSpec,
 };
 use super::geometry::{
-    along_building_pos, corner_building_pos, lane_offset, segment_reaches, ALONG_BUILDING_HEIGHT,
-    FLEE_INSET, JUNCTION_EPSILON, SIDEWALK_WIDTH,
+    clip_to_roads, grid_for, ground_for, lane_offset, rects_overlap, segment_reaches, walls_for,
+    GridSpec, WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE, SIDEWALK_WIDTH,
 };
-use crate::world::MapBounds;
+use super::placement::{street_side, Side};
+use crate::world::{MapBounds, FLOOR_HEIGHT};
 
 /// 資料檔的一筆錯誤（訊息指出是哪一筆）
 #[derive(Debug, Clone, PartialEq)]
@@ -20,13 +21,6 @@ impl std::fmt::Display for MapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// 一面邊界牆的碰撞盒
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WallBox {
-    pub center: Vec3,
-    pub half_extents: Vec3,
 }
 
 /// 一條路（同名路段合併）：方向、中線位置、寬度
@@ -55,12 +49,14 @@ pub struct NpcRoute {
     pub points: Vec<Vec3>,
 }
 
-/// 擺好位置的建築：中心與 (寬, 高, 深)
+/// 擺好位置的建築：中心與 (寬, 高, 深)；寬沿 X、深沿 Z
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedBuilding {
     pub name: String,
     pub pos: Vec3,
     pub size: Vec3,
+    /// 正面朝哪一面
+    pub facing: Side,
 }
 
 /// 解析後的地圖：路名都已換成座標，系統只負責生成
@@ -79,34 +75,30 @@ pub struct MapLayout {
     streets: Vec<Street>,
     /// 行人 A* 網格的範圍
     pub grid: GridSpec,
-    /// 小地圖的道路方塊
-    pub minimap_roads: Vec<MinimapRoadSpec>,
-    /// 有斑馬線的路口
-    pub crosswalks: Vec<Junction>,
-    /// 有號誌的路口
+    /// 有號誌的路口（斑馬線也畫在這些路口）
     pub signals: Vec<Junction>,
     /// NPC 車路線
     pub routes: Vec<NpcRoute>,
     pub buildings: Vec<PlacedBuilding>,
+    /// 資料檔裡每一個輪廓裁掉壓到路的部分後的範圍（名稱, 矩形）：蓋成建築的、留作公園的都在
+    footprints: Vec<(String, Rect)>,
 }
 
 impl MapLayout {
-    /// 檢查並解析，分兩階段：先檢查不需要查路名的部分（邊界、路段、網格），
-    /// 都通過才解析路名（小地圖道路、路口……）；每一階段回傳該階段的每一筆錯誤
-    pub fn from_file(file: &MapFile) -> Result<Self, Vec<MapError>> {
+    /// 檢查並解析，分兩階段：先檢查不需要查路名的部分（邊界、出生點、路段、輪廓），
+    /// 都通過才解析路名（號誌路口、NPC 路線）與地標；每一階段回傳該階段的每一筆錯誤
+    pub fn from_files(osm: &OsmFile, own: &MapFile) -> Result<Self, Vec<MapError>> {
         let mut errors = Vec::new();
-        let bounds_ok = check_bounds_and_spawn(file, &mut errors);
-        check_segments(file, bounds_ok, &mut errors);
-        check_grid(file, &mut errors);
+        let bounds_ok = check_bounds_and_spawn(osm, own, &mut errors);
+        check_segments(osm, bounds_ok, &mut errors);
+        check_footprints(osm, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
-        let mut layout = Self::base(file);
-        layout.check_minimap_roads(&mut errors);
-        layout.crosswalks = layout.resolve_junctions("斑馬線", &file.crosswalks, &mut errors);
-        layout.signals = layout.resolve_junctions("號誌", &file.signals, &mut errors);
-        layout.routes = layout.resolve_routes(&file.npc_routes, &mut errors);
-        layout.buildings = layout.resolve_buildings(&file.buildings, &mut errors);
+        let mut layout = Self::base(osm, own);
+        layout.signals = layout.resolve_junctions("號誌", &osm.signal_junctions, &mut errors);
+        layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
+        layout.buildings = layout.resolve_landmarks(&osm.landmarks, &own.landmarks, &mut errors);
         if errors.is_empty() {
             Ok(layout)
         } else {
@@ -114,50 +106,37 @@ impl MapLayout {
         }
     }
 
-    /// 不需要查路名的部分
-    fn base(file: &MapFile) -> Self {
-        let b = file.bounds;
-        let (ground_x, ground_z) = file.ground.center;
-        let (hx, hy, hz) = file.ground.collider_half_extents;
-        let w = file.walls;
-        let along_z = Vec3::new(w.half_thickness, w.half_height, w.along_z_half_length);
-        let along_x = Vec3::new(w.along_x_half_length, w.half_height, w.half_thickness);
+    /// 不需要查路名的部分：地面、邊界牆、A* 網格都由邊界推算
+    fn base(osm: &OsmFile, own: &MapFile) -> Self {
+        let b = osm.bounds;
+        let bounds = MapBounds {
+            min_x: b.min_x,
+            max_x: b.max_x,
+            min_z: b.min_z,
+            max_z: b.max_z,
+        };
+        let (ground_center, ground_collider_half_extents) = ground_for(&bounds);
         Self {
-            bounds: MapBounds {
-                min_x: b.min_x,
-                max_x: b.max_x,
-                min_z: b.min_z,
-                max_z: b.max_z,
-            },
-            spawn: Vec2::new(file.spawn.0, file.spawn.1),
-            ground_center: Vec3::new(ground_x, 0.0, ground_z),
-            ground_collider_half_extents: Vec3::new(hx, hy, hz),
-            walls: [
-                WallBox {
-                    center: Vec3::new(b.max_x + w.offset, w.center_y, ground_z),
-                    half_extents: along_z,
-                },
-                WallBox {
-                    center: Vec3::new(b.min_x - w.offset, w.center_y, ground_z),
-                    half_extents: along_z,
-                },
-                WallBox {
-                    center: Vec3::new(ground_x, w.center_y, b.max_z + w.offset),
-                    half_extents: along_x,
-                },
-                WallBox {
-                    center: Vec3::new(ground_x, w.center_y, b.min_z - w.offset),
-                    half_extents: along_x,
-                },
-            ],
-            segments: file.roads.clone(),
-            streets: build_streets(&file.roads),
-            grid: file.pathfinding_grid,
-            minimap_roads: file.minimap_roads.clone(),
-            crosswalks: Vec::new(),
+            walls: walls_for(&bounds),
+            grid: grid_for(&bounds),
+            bounds,
+            spawn: Vec2::new(own.spawn.0, own.spawn.1),
+            ground_center,
+            ground_collider_half_extents,
+            segments: osm.roads.clone(),
+            streets: build_streets(&osm.roads),
             signals: Vec::new(),
             routes: Vec::new(),
             buildings: Vec::new(),
+            footprints: osm
+                .landmarks
+                .iter()
+                .map(|f| {
+                    let r = f.rect;
+                    let rect = Rect::new(r.min_x, r.min_z, r.max_x, r.max_z);
+                    (f.name.clone(), clip_to_roads(rect, &osm.roads))
+                })
+                .collect(),
         }
     }
 
@@ -166,7 +145,7 @@ impl MapLayout {
         &self.streets
     }
 
-    /// 依路名取路。路名寫在程式裡（例如「漢中街 + 8」），打錯字時快照測試會在這裡 panic
+    /// 依路名取路（名稱寫在程式裡，打錯字時在這裡 panic）
     pub fn street(&self, name: &str) -> &Street {
         self.find_street(name)
             .unwrap_or_else(|| panic!("地圖沒有「{name}」這條路"))
@@ -196,24 +175,6 @@ impl MapLayout {
     /// 路的中線位置（南北向是 X、東西向是 Z）
     pub fn at(&self, name: &str) -> f32 {
         self.street(name).at
-    }
-
-    /// 路緣：side = −1 是西側／北側，+1 是東側／南側
-    pub fn edge(&self, name: &str, side: f32) -> f32 {
-        let street = self.street(name);
-        street.at + side * street.width / 2.0
-    }
-
-    /// 小地圖的路要對得到路網
-    fn check_minimap_roads(&self, errors: &mut Vec<MapError>) {
-        for (i, road) in self.minimap_roads.iter().enumerate() {
-            if self.find_street(&road.street).is_none() {
-                errors.push(MapError(format!(
-                    "小地圖道路 #{i}：沒有「{}」這條路",
-                    road.street
-                )));
-            }
-        }
     }
 
     /// 兩條路（一南北、一東西，順序不拘）的路口。交點要落在雙方各自某一段的範圍內，
@@ -292,7 +253,7 @@ impl MapLayout {
         junctions.into_iter().map(|(_, j)| j).collect()
     }
 
-    /// 依名稱取 NPC 路線（名稱寫在程式裡，打錯字時快照測試會在這裡 panic）
+    /// 依名稱取 NPC 路線（名稱寫在程式裡，打錯字時在這裡 panic）
     pub fn route(&self, name: &str) -> &NpcRoute {
         self.routes
             .iter()
@@ -344,70 +305,102 @@ impl MapLayout {
         routes
     }
 
-    fn resolve_buildings(
-        &self,
-        entries: &[BuildingEntry],
-        errors: &mut Vec<MapError>,
-    ) -> Vec<PlacedBuilding> {
-        let mut placed = Vec::new();
-        for (i, entry) in entries.iter().enumerate() {
-            match self.place_building(entry) {
-                Ok(b) => placed.push(b),
-                Err(reason) => {
-                    errors.push(MapError(format!("建築 #{i}（{}）：{reason}", entry.name())));
-                }
-            }
-        }
-        placed
+    /// 依名稱取輪廓的範圍，已裁掉壓到路的部分（名稱寫在程式裡，打錯字時在這裡 panic）
+    pub fn footprint(&self, name: &str) -> Rect {
+        self.footprints
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or_else(|| panic!("地圖沒有「{name}」這個輪廓"), |(_, rect)| *rect)
     }
 
-    fn place_building(&self, entry: &BuildingEntry) -> Result<PlacedBuilding, String> {
-        match entry {
-            BuildingEntry::Corner {
-                name,
-                ns,
-                ns_side,
-                ew,
-                ew_side,
-                size,
-            } => {
-                let ns = self.street_on(ns, RoadAxis::NorthSouth)?;
-                let ew = self.street_on(ew, RoadAxis::EastWest)?;
-                let size = Vec3::new(size.0, size.1, size.2);
-                Ok(PlacedBuilding {
-                    name: name.clone(),
-                    pos: corner_building_pos(ns, *ns_side, ew, *ew_side, size),
-                    size,
-                })
+    /// 依名稱取建築（名稱寫在程式裡，打錯字時在這裡 panic）
+    pub fn building(&self, name: &str) -> &PlacedBuilding {
+        self.buildings
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("地圖沒有「{name}」這棟建築"))
+    }
+
+    /// 地標：輪廓裁掉壓到路的部分後蓋成一棟；找不到輪廓、樓層給法不對、裁完太小、
+    /// 超出邊界、和前面的地標同名或重疊，都記成錯誤（建築不會無聲無息地消失）
+    fn resolve_landmarks(
+        &self,
+        footprints: &[FootprintSpec],
+        specs: &[LandmarkSpec],
+        errors: &mut Vec<MapError>,
+    ) -> Vec<PlacedBuilding> {
+        let mut placed: Vec<(usize, Rect, PlacedBuilding)> = Vec::new();
+        for (i, spec) in specs.iter().enumerate() {
+            let tag = format!("地標 #{i}（{}）", spec.name);
+            match self.place_landmark(footprints, spec) {
+                Ok((rect, building)) => {
+                    let clash = placed.iter().find_map(|(j, other_rect, other)| {
+                        if other.name == building.name {
+                            Some(format!("和 #{j} 同名"))
+                        } else if rects_overlap(rect, *other_rect) {
+                            Some(format!("和 #{j}（{}）重疊", other.name))
+                        } else {
+                            None
+                        }
+                    });
+                    match clash {
+                        Some(reason) => errors.push(MapError(format!("{tag}：{reason}"))),
+                        None => placed.push((i, rect, building)),
+                    }
+                }
+                Err(reason) => errors.push(MapError(format!("{tag}：{reason}"))),
             }
-            BuildingEntry::Along {
-                name,
-                street,
-                side,
-                between,
-                size,
-            } => {
-                let main = self
-                    .find_street(street)
-                    .ok_or_else(|| format!("沒有「{street}」這條路"))?;
-                let from = self.junction(street, &between.0)?;
-                let to = self.junction(street, &between.1)?;
-                let (from_at, to_at) = match main.axis {
-                    RoadAxis::NorthSouth => (from.center.z, to.center.z),
-                    RoadAxis::EastWest => (from.center.x, to.center.x),
-                };
-                Ok(PlacedBuilding {
-                    name: name.clone(),
-                    pos: along_building_pos(main, *side, from_at, to_at, size.0),
-                    size: Vec3::new(size.0, ALONG_BUILDING_HEIGHT, size.1),
-                })
-            }
-            BuildingEntry::At { name, pos, size } => Ok(PlacedBuilding {
-                name: name.clone(),
-                pos: Vec3::new(pos.0, pos.1, pos.2),
-                size: Vec3::new(size.0, size.1, size.2),
-            }),
         }
+        placed.into_iter().map(|(_, _, b)| b).collect()
+    }
+
+    fn place_landmark(
+        &self,
+        footprints: &[FootprintSpec],
+        spec: &LandmarkSpec,
+    ) -> Result<(Rect, PlacedBuilding), String> {
+        let footprint = footprints
+            .iter()
+            .find(|f| f.name == spec.footprint)
+            .ok_or_else(|| format!("沒有「{}」這個輪廓", spec.footprint))?;
+        let floors = match (footprint.levels, spec.floors) {
+            (Some(levels), None) => levels,
+            (None, Some(floors)) => floors,
+            (Some(levels), Some(_)) => {
+                return Err(format!("輪廓已經標了 {levels} 層，不能再給 floors"))
+            }
+            (None, None) => return Err("輪廓沒標樓層，要給 floors".to_string()),
+        };
+        if floors == 0 {
+            return Err("樓層數要大於 0".to_string());
+        }
+        let rect = self.footprint(&footprint.name);
+        // 寫成「不是夠大」：整個被路蓋住時寬或深是負的，也要落在報錯那一邊
+        if !(rect.width() >= MIN_BUILDING_SIDE && rect.height() >= MIN_BUILDING_SIDE) {
+            return Err(format!(
+                "裁掉壓到路的部分後只剩 {:.1} × {:.1} m",
+                rect.width(),
+                rect.height()
+            ));
+        }
+        if !self.pedestrian_area().contains(rect.min) || !self.pedestrian_area().contains(rect.max)
+        {
+            return Err("超出邊界".to_string());
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let height = floors as f32 * FLOOR_HEIGHT;
+        let center = rect.center();
+        Ok((
+            rect,
+            PlacedBuilding {
+                name: spec.name.clone(),
+                pos: Vec3::new(center.x, height / 2.0, center.y),
+                size: Vec3::new(rect.width(), height, rect.height()),
+                facing: spec
+                    .facing
+                    .unwrap_or_else(|| street_side(rect, &self.segments)),
+            },
+        ))
     }
 
     /// 取指定方向的路；名稱不存在或方向不對時回傳原因
@@ -423,19 +416,24 @@ impl MapLayout {
     }
 }
 
-/// 邊界要是正的矩形、出生點要在邊界內；回傳邊界本身是否有效
-fn check_bounds_and_spawn(file: &MapFile, errors: &mut Vec<MapError>) -> bool {
-    let b = file.bounds;
-    let finite = [b.min_x, b.max_x, b.min_z, b.max_z]
+/// 正的矩形：四個值都是有限數，min 小於 max
+fn is_proper_rect(r: RectSpec) -> bool {
+    let finite = [r.min_x, r.max_x, r.min_z, r.max_z]
         .iter()
         .all(|v| v.is_finite());
-    if !(finite && b.min_x < b.max_x && b.min_z < b.max_z) {
+    finite && r.min_x < r.max_x && r.min_z < r.max_z
+}
+
+/// 邊界要是正的矩形、出生點要在邊界內；回傳邊界本身是否有效
+fn check_bounds_and_spawn(osm: &OsmFile, own: &MapFile, errors: &mut Vec<MapError>) -> bool {
+    let b = osm.bounds;
+    if !is_proper_rect(b) {
         errors.push(MapError(format!(
             "邊界：min 必須小於 max，四個值都要是有限數（{b:?}）"
         )));
         return false;
     }
-    let (x, z) = file.spawn;
+    let (x, z) = own.spawn;
     if !(b.min_x..=b.max_x).contains(&x) || !(b.min_z..=b.max_z).contains(&z) {
         errors.push(MapError(format!("出生點 ({x}, {z}) 在邊界外")));
     }
@@ -443,9 +441,9 @@ fn check_bounds_and_spawn(file: &MapFile, errors: &mut Vec<MapError>) -> bool {
 }
 
 /// 每段路的數值、同名路段的一致性；邊界無效時不拿它檢查位置（避免連帶誤報）
-fn check_segments(file: &MapFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
-    let b = file.bounds;
-    for (i, seg) in file.roads.iter().enumerate() {
+fn check_segments(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
+    let b = osm.bounds;
+    for (i, seg) in osm.roads.iter().enumerate() {
         let tag = format!("路段 #{i}（{}）", seg.street);
         // 寫成「不是 A」而不是「是 B」：NaN 的比較都是 false，要落在報錯那一邊
         if !(seg.from.is_finite() && seg.to.is_finite() && seg.from < seg.to) {
@@ -475,7 +473,7 @@ fn check_segments(file: &MapFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
             errors.push(MapError(format!("{tag}：位置 {} 在邊界外", seg.at)));
         }
         // 跟第一段比：build_streets 採用的就是第一段
-        let first = file.roads[..i].iter().find(|s| s.street == seg.street);
+        let first = osm.roads[..i].iter().find(|s| s.street == seg.street);
         if first.is_some_and(|f| (f.axis, f.at, f.width) != (seg.axis, seg.at, seg.width)) {
             errors.push(MapError(format!(
                 "{tag}：和同名路段的方向、位置或寬度不一致"
@@ -484,26 +482,22 @@ fn check_segments(file: &MapFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
     }
 }
 
-/// A* 網格：格子大小是除數，要是有限的正數；格數要大於 0
-fn check_grid(file: &MapFile, errors: &mut Vec<MapError>) {
-    let g = file.pathfinding_grid;
-    if !(g.origin.0.is_finite() && g.origin.1.is_finite()) {
-        errors.push(MapError(format!(
-            "A* 網格：原點要是有限數（{:?}）",
-            g.origin
-        )));
-    }
-    if !g.cell_size.is_finite() || g.cell_size <= 0.0 {
-        errors.push(MapError(format!(
-            "A* 網格：格子大小要大於 0（{}）",
-            g.cell_size
-        )));
-    }
-    if g.width == 0 || g.height == 0 {
-        errors.push(MapError(format!(
-            "A* 網格：格數要大於 0（{}×{}）",
-            g.width, g.height
-        )));
+/// 輪廓要是正的矩形，名稱不能重複（地標用名稱指定輪廓，重複時只找得到第一個）
+fn check_footprints(osm: &OsmFile, errors: &mut Vec<MapError>) {
+    for (i, footprint) in osm.landmarks.iter().enumerate() {
+        let tag = format!("輪廓 #{i}（{}）", footprint.name);
+        if !is_proper_rect(footprint.rect) {
+            errors.push(MapError(format!(
+                "{tag}：min 必須小於 max，四個值都要是有限數（{:?}）",
+                footprint.rect
+            )));
+        }
+        if let Some(first) = osm.landmarks[..i]
+            .iter()
+            .position(|f| f.name == footprint.name)
+        {
+            errors.push(MapError(format!("{tag}：和 #{first} 同名")));
+        }
     }
 }
 

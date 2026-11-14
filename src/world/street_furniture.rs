@@ -59,7 +59,7 @@ pub fn spawn_lamppost(
                 GlobalTransform::default(),
             ));
 
-            // 光源 (shadows_enabled: false 效能優化，38 盞燈全開陰影太吃效能)
+            // 光源 (shadows_enabled: false 效能優化，路燈很多，全開陰影太吃效能)
             parent.spawn((
                 PointLight {
                     color: Color::srgb(1.0, 0.95, 0.8),
@@ -186,6 +186,7 @@ pub fn spawn_movie_billboard(
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     position: Vec3,
+    yaw: f32, // 繞 Y 軸的角度；0 是正面朝南（+Z）
     color: Color,
 ) {
     // 看板尺寸: 4x6 公尺
@@ -201,7 +202,7 @@ pub fn spawn_movie_billboard(
                 emissive: color.into(),
                 ..default()
             })),
-            Transform::from_translation(position),
+            Transform::from_translation(position).with_rotation(Quat::from_rotation_y(yaw)),
             GlobalTransform::default(),
             Visibility::default(),
             StreetFurniture,

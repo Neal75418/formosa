@@ -44,8 +44,8 @@ const WEAPON_CONFISCATION_RATE: f32 = 0.5;
 const POST_ARREST_IMMUNITY: f32 = 10.0;
 /// 敵人投降血量閾值（百分比）
 const ENEMY_SURRENDER_HEALTH_THRESHOLD: f32 = 0.2;
-/// 警局釋放點位置
-const POLICE_STATION_POSITION: Vec3 = Vec3::new(100.0, 0.0, 100.0);
+/// 釋放時玩家離地的高度
+const RELEASE_HEIGHT: f32 = 1.0;
 /// 載具內投降警告顯示時間（秒）
 const VEHICLE_SURRENDER_WARNING_DURATION: f32 = 2.0;
 
@@ -434,6 +434,7 @@ pub fn handle_arrest_event_system(
     mut wallet: ResMut<PlayerWallet>,
     mut wanted: ResMut<WantedLevel>,
     screen_effect: Res<crate::ui::ScreenEffectState>,
+    layout: Res<crate::world::MapLayout>,
 ) {
     for event in arrest_events.read() {
         // BUSTED 動畫期間跳過玩家逮捕（動畫結束後會重新發送事件）
@@ -475,8 +476,9 @@ pub fn handle_arrest_event_system(
                     weapon.reserve_ammo = weapon.stats.max_ammo / 2;
                 }
 
-                // 傳送到警局
-                transform.translation = POLICE_STATION_POSITION + Vec3::Y * 1.0;
+                // 傳送到警局門口
+                transform.translation =
+                    crate::world::police_release_position(&layout) + Vec3::Y * RELEASE_HEIGHT;
 
                 // 重置通緝等級
                 wanted.clear();

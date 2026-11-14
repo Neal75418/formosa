@@ -14,7 +14,7 @@ use bevy_rapier3d::prelude::*;
 use crate::pedestrian::behavior::{DailyBehavior, PointsOfInterest};
 use crate::pedestrian::components::{PedState, Pedestrian, PedestrianConfig, PedestrianState};
 use crate::pedestrian::pathfinding::{AStarPath, PathfindingGrid};
-use crate::world::{MapLayout, RoadAxis};
+use crate::world::{segment_rect, MapLayout};
 
 // ============================================================================
 // 尋路網格輔助函數
@@ -38,25 +38,31 @@ fn mark_rect_walkable(grid: &mut PathfindingGrid, x_min: f32, x_max: f32, z_min:
     }
 }
 
-/// 標記南北向道路為可通行（固定 X 中心，沿 Z 軸延伸整個網格）
-fn mark_ns_road(grid: &mut PathfindingGrid, center_x: f32, road_width: f32) {
-    let x_min = center_x - road_width / 2.0;
-    let x_max = center_x + road_width / 2.0;
-    let z_min = grid.origin.z;
-    let z_max = grid.origin.z + grid.height as f32 * grid.cell_size;
-    mark_rect_walkable(grid, x_min, x_max, z_min, z_max);
+/// 把中心落在矩形裡面的格子標記為不可通行（中心剛好在邊線上的不算）
+fn block_cells_centered_in(grid: &mut PathfindingGrid, rect: Rect) {
+    // 只看矩形碰得到的那幾行、那幾列
+    let first = |low: f32, origin: f32| ((low - origin) / grid.cell_size).floor().max(0.0) as usize;
+    let end = |high: f32, origin: f32, count: usize| {
+        ((high - origin) / grid.cell_size).ceil().min(count as f32) as usize
+    };
+    let columns = first(rect.min.x, grid.origin.x)..end(rect.max.x, grid.origin.x, grid.width);
+    let rows = first(rect.min.y, grid.origin.z)..end(rect.max.y, grid.origin.z, grid.height);
+    for gz in rows {
+        for gx in columns.clone() {
+            let center = grid.grid_to_world(gx, gz);
+            let inside = center.x > rect.min.x
+                && center.x < rect.max.x
+                && center.z > rect.min.y
+                && center.z < rect.max.y;
+            if inside {
+                grid.set_walkable(gx, gz, false);
+            }
+        }
+    }
 }
 
-/// 標記東西向道路為可通行（固定 Z 中心，沿 X 軸延伸整個網格）
-fn mark_ew_road(grid: &mut PathfindingGrid, center_z: f32, road_width: f32) {
-    let z_min = center_z - road_width / 2.0;
-    let z_max = center_z + road_width / 2.0;
-    let x_min = grid.origin.x;
-    let x_max = grid.origin.x + grid.width as f32 * grid.cell_size;
-    mark_rect_walkable(grid, x_min, x_max, z_min, z_max);
-}
-
-/// 初始化 A* 尋路網格：範圍取自地圖資料，每條路只用位置與寬度、延伸滿整個網格
+/// 初始化 A* 尋路網格：範圍取自地圖資料，路網的每一段路面都可通行；
+/// 只碰到一點路面、中心卻落在建築裡的格子除外（走那一格會走進牆裡）
 pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
     let spec = layout.grid;
     let mut grid = PathfindingGrid {
@@ -66,16 +72,15 @@ pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
         cell_size: spec.cell_size,
         walkable: vec![false; spec.width * spec.height], // 預設全部不可通行
     };
-    for street in layout.streets() {
-        match street.axis {
-            RoadAxis::NorthSouth => mark_ns_road(&mut grid, street.at, street.width),
-            RoadAxis::EastWest => mark_ew_road(&mut grid, street.at, street.width),
-        }
+    for seg in &layout.segments {
+        let road = segment_rect(seg);
+        mark_rect_walkable(&mut grid, road.min.x, road.max.x, road.min.y, road.max.y);
+    }
+    for building in &layout.buildings {
+        block_cells_centered_in(&mut grid, building.rect());
     }
     commands.insert_resource(grid);
-    commands.insert_resource(PointsOfInterest::setup_ximending(
-        layout.north_sidewalk_z("成都路"),
-    ));
+    commands.insert_resource(PointsOfInterest::for_map(&layout));
 }
 
 /// A* 路徑計算系統
@@ -212,13 +217,14 @@ mod tests {
 
     #[test]
     fn pedestrian_outside_grid_falls_back() {
-        // 越界線是地圖邊界（X 從 −119 起），比 A* 網格（X 從 −110 起）大，行人可能在網格外：找不到路時改走 5 m 外的備援點，不卡死
+        // 行人被擠到 A* 網格外（網格蓋滿地圖邊界，所以是邊界外）時找不到路：改走 5 m 外的備援點，不卡死
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         crate::world::install_map(&mut app);
         app.add_systems(Startup, setup_pathfinding_grid)
             .add_systems(Update, astar_path_calculation_system);
-        let start = Vec3::new(-115.0, 0.0, 0.0);
+        let west_edge = app.world().resource::<MapLayout>().bounds.min_x;
+        let start = Vec3::new(west_edge - 3.0, 0.0, 0.0);
         let ped = app
             .world_mut()
             .spawn((
@@ -283,19 +289,11 @@ mod tests {
     #[test]
     fn flee_direction_clamped_5m_inside_map_bounds() {
         // 每邊兩個往外逃的行人：界外 0.5 m 的目標被夾回、方向反轉；界內 0.5 m 的照樣往外
-        let s = flee_steps(&[
-            (Vec3::new(104.5, 0.0, 0.0), Vec3::new(94.5, 0.0, 0.0)),
-            (Vec3::new(103.5, 0.0, 0.0), Vec3::new(93.5, 0.0, 0.0)),
-            (Vec3::new(-114.5, 0.0, 0.0), Vec3::new(-104.5, 0.0, 0.0)),
-            (Vec3::new(-113.5, 0.0, 0.0), Vec3::new(-103.5, 0.0, 0.0)),
-            (Vec3::new(0.0, 0.0, 59.5), Vec3::new(0.0, 0.0, 49.5)),
-            (Vec3::new(0.0, 0.0, 58.5), Vec3::new(0.0, 0.0, 48.5)),
-            (Vec3::new(0.0, 0.0, -89.5), Vec3::new(0.0, 0.0, -79.5)),
-            (Vec3::new(0.0, 0.0, -88.5), Vec3::new(0.0, 0.0, -78.5)),
-        ]);
-        assert!(s[0].x < 0.0 && s[1].x > 0.0, "東：{s:?}");
-        assert!(s[2].x > 0.0 && s[3].x < 0.0, "西：{s:?}");
-        assert!(s[4].z < 0.0 && s[5].z > 0.0, "南：{s:?}");
-        assert!(s[6].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
+        let flee = crate::world::ximending_layout().flee_area();
+        let s = flee_steps(&super::super::lifecycle::outward_fleers(flee, 0.5));
+        assert!(s[0].x < 0.0 && s[4].x > 0.0, "東：{s:?}");
+        assert!(s[1].x > 0.0 && s[5].x < 0.0, "西：{s:?}");
+        assert!(s[2].z < 0.0 && s[6].z > 0.0, "南：{s:?}");
+        assert!(s[3].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
     }
 }

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::combat::{DamageEvent, Damageable};
 use crate::core::COLLISION_GROUP_STATIC;
+use crate::world::{back_alley_point, shop_glass_placements, MapLayout};
 
 /// 初始化可破壞物件視覺效果資源
 pub fn setup_destructible_visuals(
@@ -524,63 +525,30 @@ pub fn spawn_wooden_barrier(
 // 世界可破壞物件生成系統
 // ============================================================================
 
+/// 櫥窗玻璃的寬、高
+const SHOP_GLASS_SIZE: Vec2 = Vec2::new(5.0, 3.5);
+/// 後巷雜物離建築背面的距離
+const BACK_ALLEY_DISTANCE: f32 = 1.5;
+
 /// 在世界中生成可破壞物件（玻璃窗、木製障礙等）
-/// 這個系統在 Startup 時執行，為商店和建築添加可破壞的玻璃窗
+/// 這個系統在 Startup 時執行，為商店和建築添加可破壞的玻璃窗；位置都從地圖資料推算
 ///
 /// 優化：使用材質快取避免重複創建相同材質
 pub fn setup_world_destructibles(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    layout: Res<MapLayout>,
 ) {
     info!("🪟 正在生成可破壞環境物件...");
 
     // 創建材質快取（一次性創建，所有物件共用）
     let cache = DestructibleMaterialCache::new(&mut materials);
-    // === 商店玻璃窗位置 ===
-    let glass_windows = [
-        // 便利商店 - 全家 (pos: -55, 5, -55)
-        (
-            Vec3::new(-55.0, 3.0, -50.5),
-            Vec2::new(6.0, 4.0),
-            Quat::IDENTITY,
-        ),
-        // 便利商店 - 7-11 (pos: 55, 5, -55)
-        (
-            Vec3::new(55.0, 3.0, -50.5),
-            Vec2::new(6.0, 4.0),
-            Quat::IDENTITY,
-        ),
-        // 刺青店 (pos: -25, 4, -55)
-        (
-            Vec3::new(-25.0, 2.5, -50.5),
-            Vec2::new(4.0, 3.5),
-            Quat::IDENTITY,
-        ),
-        // 速食店窗戶 (假設在 pos: 25, 4, -55)
-        (
-            Vec3::new(25.0, 2.5, -50.5),
-            Vec2::new(5.0, 3.5),
-            Quat::IDENTITY,
-        ),
-        // 咖啡店（假設在 pos: 0, 4.5, -55）
-        (
-            Vec3::new(0.0, 2.8, -50.5),
-            Vec2::new(4.5, 4.0),
-            Quat::IDENTITY,
-        ),
-        // 側面玻璃窗
-        (
-            Vec3::new(-50.5, 3.0, -25.0),
-            Vec2::new(5.0, 4.0),
-            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
-        ),
-        (
-            Vec3::new(50.5, 3.0, 25.0),
-            Vec2::new(5.0, 4.0),
-            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
-        ),
-    ];
+    // === 商店櫥窗玻璃：商業地標的正面 ===
+    let glass_windows: Vec<(Vec3, Vec2, Quat)> = shop_glass_placements(&layout)
+        .into_iter()
+        .map(|(position, yaw)| (position, SHOP_GLASS_SIZE, Quat::from_rotation_y(yaw)))
+        .collect();
 
     // 可破壞物件 ID 計數器（用於存檔持久化）
     let mut next_id: u32 = 0;
@@ -599,20 +567,24 @@ pub fn setup_world_destructibles(
         next_id += 1;
     }
 
-    // === 木製障礙物（路障、柵欄等）===
+    // === 木製障礙物：公園的柵欄、後巷的木箱與棧板 ===
+    let park = layout.footprint("電影公園");
+    let fence = |dx: f32| Vec3::new(park.center().x + dx, 0.75, park.max.y - 1.0);
+    let alley = |building: &str, along: f32, y: f32| {
+        back_alley_point(&layout, building, BACK_ALLEY_DISTANCE, along) + Vec3::Y * y
+    };
     let wooden_barriers = [
-        // 建築工地入口障礙
-        (Vec3::new(40.0, 0.75, 40.0), Vec3::new(2.0, 1.5, 0.3)),
-        (Vec3::new(42.5, 0.75, 40.0), Vec3::new(2.0, 1.5, 0.3)),
-        // 停車場入口障礙
-        (Vec3::new(-40.0, 0.6, 20.0), Vec3::new(3.0, 1.2, 0.2)),
-        // 巷子裡的木箱
-        (Vec3::new(-35.0, 0.5, -35.0), Vec3::new(1.0, 1.0, 1.0)),
-        (Vec3::new(-33.5, 0.5, -35.0), Vec3::new(1.0, 1.0, 1.0)),
-        (Vec3::new(-34.25, 1.5, -35.0), Vec3::new(1.0, 1.0, 1.0)),
-        // 後巷棧板
-        (Vec3::new(35.0, 0.15, -40.0), Vec3::new(1.5, 0.3, 1.5)),
-        (Vec3::new(35.0, 0.15, -42.0), Vec3::new(1.5, 0.3, 1.5)),
+        // 電影公園南緣的柵欄
+        (fence(-2.5), Vec3::new(2.0, 1.5, 0.3)),
+        (fence(0.0), Vec3::new(2.0, 1.5, 0.3)),
+        (fence(2.5), Vec3::new(2.0, 1.5, 0.3)),
+        // 萬年大樓後巷的木箱（兩個並排、上面疊一個）
+        (alley("萬年大樓", 0.0, 0.5), Vec3::new(1.0, 1.0, 1.0)),
+        (alley("萬年大樓", 1.5, 0.5), Vec3::new(1.0, 1.0, 1.0)),
+        (alley("萬年大樓", 0.75, 1.5), Vec3::new(1.0, 1.0, 1.0)),
+        // 獅子林大樓後巷的棧板
+        (alley("獅子林大樓", 0.0, 0.15), Vec3::new(1.5, 0.3, 1.5)),
+        (alley("獅子林大樓", 2.0, 0.15), Vec3::new(1.5, 0.3, 1.5)),
     ];
 
     let barrier_count = wooden_barriers.len();
@@ -628,13 +600,11 @@ pub fn setup_world_destructibles(
         next_id += 1;
     }
 
-    // === 金屬物件（廢棄車輛零件、垃圾桶等）===
+    // === 金屬物件：後巷的金屬垃圾桶、鐵板 ===
     let metal_objects = [
-        // 巷子裡的金屬垃圾桶
-        (Vec3::new(-45.0, 0.6, -20.0), Vec3::new(0.8, 1.2, 0.8)),
-        (Vec3::new(45.0, 0.6, 20.0), Vec3::new(0.8, 1.2, 0.8)),
-        // 建築工地金屬板
-        (Vec3::new(38.0, 0.5, 38.0), Vec3::new(2.0, 0.1, 2.0)),
+        (alley("成品生活", 0.0, 0.6), Vec3::new(0.8, 1.2, 0.8)),
+        (alley("in87 影城", 0.0, 0.6), Vec3::new(0.8, 1.2, 0.8)),
+        (alley("西門町派出所", 0.0, 0.05), Vec3::new(2.0, 0.1, 2.0)),
     ];
 
     let metal_count = metal_objects.len();

@@ -303,7 +303,8 @@ pub struct NpcDrivingConfig {
     pub waypoint_arrival_distance: f32,
     /// 航點到達距離平方 (computed)
     pub waypoint_arrival_distance_sq: f32,
-    /// NPC 巡航速度比例
+    /// NPC 巡航時車速的上限：極速的幾成（汽車極速每小時 126 km，四成是 50 km）。
+    /// 在西門町的五條路線上量到：四成時過彎都留在車行道上，四成五起會跨上人行道
     pub cruising_speed_ratio: f32,
 
     // === 卡住/倒車偵測（從 systems.rs 提取的 magic numbers）===
@@ -317,7 +318,9 @@ pub struct NpcDrivingConfig {
     pub traffic_light_detect_dist_sq: f32,
     /// 紅綠燈正前方 dot 閾值
     pub traffic_light_forward_dot: f32,
-    /// 紅綠燈面向車輛 dot 閾值
+    /// 號誌要多正對車頭才算數：號誌正面和車頭方向的內積要小於這個值。
+    /// 要比 −0.707（45°）小，斜著開的車才不會同時被南北向、東西向兩組號誌擋住——
+    /// 兩組的紅燈時段互補，都擋得住的話車會永遠等下去
     pub traffic_light_facing_dot: f32,
     /// 紅綠燈等待超時（秒）
     pub traffic_light_wait_timeout: f32,
@@ -338,7 +341,7 @@ impl Default for NpcDrivingConfig {
             obstacle_side_brake_distance: 2.5,
             waypoint_arrival_distance: 5.0,
             waypoint_arrival_distance_sq: 25.0,
-            cruising_speed_ratio: 0.6,
+            cruising_speed_ratio: 0.4,
 
             // 卡住/倒車偵測
             stuck_speed_threshold: 1.0,
@@ -346,7 +349,7 @@ impl Default for NpcDrivingConfig {
             reverse_timeout: 3.0,
             traffic_light_detect_dist_sq: 400.0,
             traffic_light_forward_dot: 0.3,
-            traffic_light_facing_dot: -0.5,
+            traffic_light_facing_dot: -0.8,
             traffic_light_wait_timeout: 30.0,
             steering_p_gain: 2.0,
             ray_forward_offset: 2.0,

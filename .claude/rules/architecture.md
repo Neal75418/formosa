@@ -26,7 +26,7 @@ graph TD
 
     subgraph L3["<b>Entities</b>"]
         player["player — 移動 · 跳躍 · 閃避 · 攀爬"]
-        vehicle["vehicle — 物理 · 偷車 · 改裝 · 效果<br><small>28 個檔案</small>"]
+        vehicle["vehicle — 物理 · 偷車 · 改裝 · 效果<br><small>29 個檔案</small>"]
         combat["combat — 射擊 · 爆炸 · 掩體 · 布娃娃<br><small>30 個檔案</small>"]
         ai_mod["ai — 感知 · 決策 · 小隊 · 掩護<br><small>16 個檔案</small>"]
         ped["pedestrian — 尋路 · 恐慌 · 目擊者<br><small>21 個檔案</small>"]

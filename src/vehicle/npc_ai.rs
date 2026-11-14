@@ -2,7 +2,7 @@
 
 use super::vehicle_physics::{
     apply_vehicle_motion_physics, get_weather_factor, speed_turn_factor, VehicleDynamicsModifiers,
-    VehiclePhysicsFrame,
+    VehiclePhysicsFrame, BRAKE_TO_REVERSE_SPEED,
 };
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -214,8 +214,9 @@ fn navigate_to_waypoint(
     let dot = forward.dot(target_dir);
     let cross = right.dot(target_dir);
 
-    // 簡單的 P 控制器
-    let steer = cross * config.steering_p_gain;
+    // 簡單的 P 控制器。轉向輸入是正的往左、負的往右（和玩家開車的 A／D 一樣），
+    // 目標在右邊（cross 是正的）時要給負值
+    let steer = -cross * config.steering_p_gain;
     input.steer_input = steer.clamp(-1.0, 1.0);
 
     // 如果角度過大，減速
@@ -230,28 +231,28 @@ fn handle_cruising_state(
     npc: &mut NpcVehicle,
     transform: &mut Transform,
     input: &mut VehicleInput,
+    vehicle: &Vehicle,
     _dt: f32,
     config: &NpcDrivingConfig,
 ) {
     navigate_to_waypoint(npc, transform, input, config);
-    input.throttle_input = input.throttle_input.min(0.7); // 巡航限速，保留轉彎減速
+    // 油門最多踩七成（轉彎時導航給的五成照舊）；到了巡航速度就鬆開
+    input.throttle_input = input.throttle_input.min(0.7);
+    if vehicle.current_speed > vehicle.max_speed * config.cruising_speed_ratio {
+        input.throttle_input = 0.0;
+    }
     input.brake_input = 0.0;
 }
 
-fn handle_braking_state(
-    _npc: &mut NpcVehicle,
-    _transform: &mut Transform,
-    input: &mut VehicleInput,
-    _dt: f32,
-) {
+/// 煞到停（轉向不動）：車還在往前走就踩煞車，慢到煞車會變成倒車的速度就放開，讓車自己滑停。
+/// 一直踩著的話，車停下來之後會往後退
+fn brake_to_a_stop(vehicle: &Vehicle, input: &mut VehicleInput) {
     input.throttle_input = 0.0;
-    input.brake_input = 1.0;
-    // 煞車時保持轉向
-}
-
-fn handle_stopped_state(_npc: &mut NpcVehicle, input: &mut VehicleInput, _dt: f32) {
-    input.throttle_input = 0.0;
-    input.brake_input = 1.0;
+    input.brake_input = if vehicle.current_speed > BRAKE_TO_REVERSE_SPEED {
+        1.0
+    } else {
+        0.0
+    };
 }
 
 fn handle_reversing_state(
@@ -352,25 +353,43 @@ pub fn npc_vehicle_ai(
             }
         }
 
-        // 根據狀態執行行為
-        match npc.state {
-            NpcState::Cruising => {
-                handle_cruising_state(&mut npc, &mut transform, &mut input, dt, &config.npc);
-            }
-            NpcState::Braking => handle_braking_state(&mut npc, &mut transform, &mut input, dt),
-            NpcState::Stopped => handle_stopped_state(&mut npc, &mut input, dt),
-            NpcState::Reversing => {
-                handle_reversing_state(&mut npc, &mut transform, &mut input, dt, &config);
-            }
-            NpcState::WaitingAtLight => handle_waiting_at_light_state(
-                &mut npc,
-                &mut input,
-                &transform,
-                &traffic_light_query,
-                dt,
-                &config.npc,
-            ),
+        act_on_state(
+            &mut npc,
+            &mut transform,
+            &vehicle,
+            &mut input,
+            &traffic_light_query,
+            dt,
+            &config,
+        );
+    }
+}
+
+/// 照目前的狀態決定這一幀的油門、煞車、轉向
+fn act_on_state(
+    npc: &mut NpcVehicle,
+    transform: &mut Transform,
+    vehicle: &Vehicle,
+    input: &mut VehicleInput,
+    traffic_light_query: &Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
+    dt: f32,
+    config: &VehicleConfig,
+) {
+    match npc.state {
+        NpcState::Cruising => {
+            handle_cruising_state(npc, transform, input, vehicle, dt, &config.npc);
         }
+        NpcState::Braking | NpcState::Stopped => brake_to_a_stop(vehicle, input),
+        NpcState::Reversing => handle_reversing_state(npc, transform, input, dt, config),
+        NpcState::WaitingAtLight => handle_waiting_at_light_state(
+            npc,
+            input,
+            vehicle,
+            transform,
+            traffic_light_query,
+            dt,
+            &config.npc,
+        ),
     }
 }
 
@@ -378,14 +397,13 @@ pub fn npc_vehicle_ai(
 fn handle_waiting_at_light_state(
     npc: &mut NpcVehicle,
     input: &mut VehicleInput,
+    vehicle: &Vehicle,
     transform: &Transform,
     traffic_light_query: &Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
     dt: f32,
     npc_config: &NpcDrivingConfig,
 ) {
-    // 重置輸入：鬆油門 + 踩煞車（由 npc_vehicle_motion_system 的煞車物理處理減速）
-    input.throttle_input = 0.0;
-    input.brake_input = 1.0;
+    brake_to_a_stop(vehicle, input);
 
     npc.stuck_timer += dt;
 
@@ -533,43 +551,5 @@ fn apply_npc_steering(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::vehicle::{NpcVehicle, VehiclePreset};
-
-    #[test]
-    fn npc_vehicles_clamped_to_map_bounds() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        crate::world::install_map(&mut app);
-        app.init_resource::<WeatherState>()
-            .init_resource::<VehicleConfig>()
-            .add_systems(Update, npc_vehicle_motion_system);
-        // 四邊各一台在邊界外 0.5 m 的車
-        let b = app.world().resource::<crate::world::MapBounds>().clone();
-        let starts = [
-            Vec3::new(b.max_x + 0.5, 0.5, 0.0),
-            Vec3::new(b.min_x - 0.5, 0.5, 0.0),
-            Vec3::new(0.0, 0.5, b.max_z + 0.5),
-            Vec3::new(0.0, 0.5, b.min_z - 0.5),
-        ];
-        let ids: Vec<Entity> = starts
-            .iter()
-            .map(|p| {
-                app.world_mut()
-                    .spawn((
-                        Transform::from_translation(*p),
-                        VehiclePreset::car().into_components(),
-                        NpcVehicle::default(),
-                    ))
-                    .id()
-            })
-            .collect();
-        app.update();
-        let pos = |e: Entity| app.world().get::<Transform>(e).unwrap().translation;
-        assert_eq!(pos(ids[0]).x, b.max_x);
-        assert_eq!(pos(ids[1]).x, b.min_x);
-        assert_eq!(pos(ids[2]).z, b.max_z);
-        assert_eq!(pos(ids[3]).z, b.min_z);
-    }
-}
+#[path = "npc_ai_tests.rs"]
+mod tests;

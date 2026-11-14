@@ -208,13 +208,16 @@ fn handle_acceleration(
     }
 }
 
+/// 煞車輸入在車速高於這個值時是煞車，等於或低於時是倒車（玩家的 S 鍵兩用）
+pub(super) const BRAKE_TO_REVERSE_SPEED: f32 = 0.5;
+
 fn handle_braking(
     vehicle: &mut Vehicle,
     braking: &VehicleBraking,
     input: &VehicleInput,
     frame: &VehiclePhysicsFrame,
 ) {
-    if vehicle.current_speed > 0.5 {
+    if vehicle.current_speed > BRAKE_TO_REVERSE_SPEED {
         let brake_decel = braking.brake_force
             * frame.modifiers.brake
             * input.brake_input

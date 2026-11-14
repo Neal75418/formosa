@@ -42,6 +42,16 @@ impl VehiclePreset {
         )
     }
 
+    /// 這個車種的預設配置
+    pub fn for_type(vehicle_type: VehicleType) -> Self {
+        match vehicle_type {
+            VehicleType::Scooter => Self::scooter(),
+            VehicleType::Car => Self::car(),
+            VehicleType::Taxi => Self::taxi(),
+            VehicleType::Bus => Self::bus(),
+        }
+    }
+
     /// 機車 - 台灣街頭最常見的交通工具
     /// 特色：靈活、加速快、可傾斜過彎、容易漂移
     pub fn scooter() -> Self {
@@ -197,6 +207,26 @@ impl VehiclePreset {
                 ..Default::default()
             },
             input: VehicleInput::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn for_type_gives_the_preset_of_that_vehicle_type() {
+        for vehicle_type in [
+            VehicleType::Scooter,
+            VehicleType::Car,
+            VehicleType::Taxi,
+            VehicleType::Bus,
+        ] {
+            assert_eq!(
+                VehiclePreset::for_type(vehicle_type).vehicle.vehicle_type,
+                vehicle_type
+            );
         }
     }
 }

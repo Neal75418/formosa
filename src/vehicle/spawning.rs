@@ -354,12 +354,12 @@ pub fn spawn_npc_vehicle(
     start_index: usize,
 ) {
     // 根據類型定義尺寸變數和組件
-    let (chassis_size, wheel_offset_z, preset) = match vehicle_type {
-        VehicleType::Car => (Vec3::new(2.0, 0.6, 4.0), 1.2, VehiclePreset::car()),
-        VehicleType::Taxi => (Vec3::new(2.0, 0.6, 4.0), 1.2, VehiclePreset::taxi()),
-        VehicleType::Bus => (Vec3::new(2.8, 1.2, 8.0), 2.5, VehiclePreset::bus()),
-        VehicleType::Scooter => (Vec3::new(0.6, 0.4, 1.8), 0.6, VehiclePreset::scooter()),
+    let (chassis_size, wheel_offset_z) = match vehicle_type {
+        VehicleType::Car | VehicleType::Taxi => (Vec3::new(2.0, 0.6, 4.0), 1.2),
+        VehicleType::Bus => (Vec3::new(2.8, 1.2, 8.0), 2.5),
+        VehicleType::Scooter => (Vec3::new(0.6, 0.4, 1.8), 0.6),
     };
+    let preset = VehiclePreset::for_type(vehicle_type);
 
     // 主要實體 (Root) - 負責物理和邏輯，但不負責渲染主車身 (由子實體負責，或保留透明/基礎幾何?)
     // 為了簡單，我們讓 Root 只有 Collider 和 Logic，渲染全交給 children?
@@ -439,9 +439,17 @@ pub fn spawn_npc_vehicle(
         });
 }
 
-/// 系統：初始化交通 (在 Setup 階段運行)
-/// 使用共享材質資源以優化效能
-/// 生成 8-10 台 NPC 車輛和紅綠燈
+/// 開場的 NPC 車：(路線名, 車種, 車色)。路線在地圖資料檔；資料檔裡沒列在這張表的路線不會有車
+pub const INITIAL_TRAFFIC: [(&str, VehicleType, Color); 5] = [
+    ("東環", VehicleType::Taxi, Color::srgb(1.0, 0.8, 0.0)),
+    ("西環", VehicleType::Bus, Color::srgb(0.2, 0.4, 0.8)),
+    ("中華路", VehicleType::Car, Color::srgb(0.9, 0.9, 0.9)),
+    ("峨嵋環", VehicleType::Car, Color::srgb(0.1, 0.1, 0.1)),
+    ("內環", VehicleType::Car, Color::srgb(0.2, 0.6, 0.2)),
+];
+
+/// 系統：開場時照 `INITIAL_TRAFFIC` 每一列放一台 NPC 車，停在路線的第一個轉角、車頭朝第二個。
+/// 紅綠燈由 `spawn_world_traffic_lights` 生成
 pub fn spawn_initial_traffic(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -449,108 +457,31 @@ pub fn spawn_initial_traffic(
     shared_mats: Res<VehicleMaterials>,
     layout: Res<MapLayout>,
 ) {
-    // NPC 車輛路線 - 只走柏油路，避開徒步區
-    // ★ 重要：
-    //   1. 路線點必須在道路中心線左右偏移 (Lane Offset)
-    //   2. 不同路線的車道必須錯開，避免重疊
-    //   3. 車寬約 2.5m，車道間距至少 8m (主要道路為雙向各1車道)
-
     use std::sync::Arc;
 
-    // 路線由地圖資料推算（路口加減車道偏移）
-    let route = |name: &str| Arc::new(layout.route(name).points.clone());
-    let route_east = route("東環");
-    let route_west = route("西環");
-    let route_zhonghua = route("中華路");
-    let route_emei = route("峨嵋環");
-    let route_kangding = route("康定路");
+    info!("🚗 生成 {} 台初始交通車輛", INITIAL_TRAFFIC.len());
 
-    // 車輛顏色池
-    let car_colors = [
-        Color::srgb(0.8, 0.2, 0.2), // 紅色
-        Color::srgb(0.2, 0.2, 0.8), // 藍色
-        Color::srgb(0.9, 0.9, 0.9), // 白色
-        Color::srgb(0.1, 0.1, 0.1), // 黑色
-        Color::srgb(0.7, 0.7, 0.7), // 銀色
-        Color::srgb(0.2, 0.6, 0.2), // 綠色
-        Color::srgb(1.0, 0.5, 0.0), // 橙色
-    ];
-
-    // 生成配置 (位置, 類型, 顏色, 起始索引, 路徑)
-    // ★ 減少車輛數量避免相撞，每條路線只放 1 台
-    let spawn_configs = [
-        // === 路線 A：東環（漢口街→中華路→成都路→昆明街）- 計程車 ===
-        (
-            route_east[0],
-            VehicleType::Taxi,
-            Color::srgb(1.0, 0.8, 0.0),
-            0,
-            Arc::clone(&route_east),
-        ),
-        // === 路線 B：西環（漢口街→西寧南路→成都路→康定路）- 公車 ===
-        (
-            route_west[0],
-            VehicleType::Bus,
-            Color::srgb(0.2, 0.4, 0.8),
-            0,
-            Arc::clone(&route_west),
-        ),
-        // === 路線 C：中華路（U 型迴轉）===
-        (
-            route_zhonghua[0],
-            VehicleType::Car,
-            car_colors[2],
-            0,
-            Arc::clone(&route_zhonghua),
-        ),
-        // === 路線 D：峨嵋環（峨嵋街→西寧南路→成都路→康定路）===
-        (
-            route_emei[0],
-            VehicleType::Car,
-            car_colors[3],
-            0,
-            Arc::clone(&route_emei),
-        ),
-        // === 路線 E：康定路（U 型迴轉）===
-        (
-            route_kangding[0],
-            VehicleType::Car,
-            car_colors[5],
-            0,
-            Arc::clone(&route_kangding),
-        ),
-    ];
-
-    info!("🚗 生成 {} 台初始交通車輛", spawn_configs.len());
-
-    for (i, (pos, v_type, color, start_idx, path)) in spawn_configs.iter().enumerate() {
-        debug!("  - 生成車輛 #{}: {:?} 於 {:?}", i, v_type, pos);
-
-        // 它的首個目標應該是它所在位置的下一個點
-        let next_idx = (*start_idx as usize + 1) % path.len();
-
-        // 計算初始朝向：面向下一個航點
-        let next_pos = path[next_idx];
-        let dir = (next_pos - *pos).normalize_or_zero();
-        let initial_rotation = look_rotation_y_flat(dir);
+    for (route, vehicle_type, color) in INITIAL_TRAFFIC {
+        // 路線的點由地圖資料推算（路口加減車道偏移），至少有兩個（讀檔時檢查）
+        let path = Arc::new(layout.route(route).points.clone());
+        let pos = path[0];
+        let next_idx = 1;
+        let dir = (path[next_idx] - pos).normalize_or_zero();
+        debug!("  - {route}：{vehicle_type:?} 於 {pos:?}");
 
         spawn_npc_vehicle(
             &mut commands,
             &mut meshes,
             &mut materials,
             &shared_mats,
-            *pos,
-            initial_rotation,
-            *v_type,
-            *color,
-            Arc::clone(path),
+            pos,
+            look_rotation_y_flat(dir),
+            vehicle_type,
+            color,
+            path,
             next_idx,
         );
     }
-
-    // 紅綠燈由 spawn_world_traffic_lights 系統統一生成，不在此處重複
-
-    // 紅綠燈視覺資源由 setup_traffic_lights 初始化
 }
 
 /// 生成可騎乘的機車

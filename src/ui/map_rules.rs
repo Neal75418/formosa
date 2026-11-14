@@ -10,7 +10,7 @@ use super::components::{FullMapContainer, MinimapContainer};
 use crate::ai::CoverPoint;
 use crate::environment::DestructibleId;
 use crate::pedestrian::{PathfindingGrid, PedestrianPaths, PointsOfInterest};
-use crate::vehicle::{TrafficLight, Vehicle};
+use crate::vehicle::{NpcVehicle, TrafficLight, Vehicle, INITIAL_TRAFFIC};
 use crate::world::{
     lamppost_points, rects_overlap, segment_rect, Building, MapLayout, StreetFurniture, StreetLight,
 };
@@ -291,6 +291,47 @@ fn vehicles_start_on_a_road() {
     assert_eq!(vehicles.len(), 2 + layout.routes.len());
     for pos in vehicles {
         assert!(on_a_road(&layout, xz(pos)), "{pos} 不在路面上");
+    }
+}
+
+#[test]
+fn every_npc_car_waits_on_the_first_corner_of_its_route_facing_the_next() {
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let world = app.world_mut();
+    // (位置, 車頭方向, 車種, 路線的點, 正要去第幾個點)
+    let cars: Vec<_> = world
+        .query::<(&Transform, &Vehicle, &NpcVehicle)>()
+        .iter(world)
+        .map(|(transform, vehicle, npc)| {
+            (
+                transform.translation,
+                transform.forward().as_vec3(),
+                vehicle.vehicle_type,
+                npc.waypoints.to_vec(),
+                npc.current_wp_index,
+            )
+        })
+        .collect();
+    assert_eq!(cars.len(), INITIAL_TRAFFIC.len());
+    for (name, vehicle_type, _) in INITIAL_TRAFFIC {
+        let points = &layout.route(name).points;
+        let (pos, forward, spawned_type, _, target) = cars
+            .iter()
+            .find(|(.., waypoints, _)| waypoints == points)
+            .unwrap_or_else(|| panic!("{name} 沒有車"));
+        assert_eq!(*spawned_type, vehicle_type, "{name} 的車種");
+        assert!(
+            xz(*pos).distance(xz(points[0])) < 0.01,
+            "{name} 的車在 {pos}，不在第一個轉角 {}",
+            points[0]
+        );
+        assert_eq!(*target, 1, "{name} 的車要先開往第二個轉角");
+        let to_next = (points[1] - points[0]).normalize();
+        assert!(
+            forward.dot(to_next) > 0.999,
+            "{name} 的車頭朝 {forward}，第二個轉角在 {to_next} 的方向"
+        );
     }
 }
 

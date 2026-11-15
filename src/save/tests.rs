@@ -467,7 +467,7 @@ fn test_world_save_data_destroyed_ids_backward_compat() {
 
 #[test]
 fn test_save_version_bumped_for_the_new_map() {
-    assert_eq!(SAVE_VERSION, 5);
+    assert_eq!(SAVE_VERSION, 6);
     assert_eq!(MAP_REBUILD_SAVE_VERSION, 5);
 }
 
@@ -488,9 +488,9 @@ fn save_from_version(version: u32) -> SaveData {
 
 #[test]
 fn old_map_save_moves_the_player_to_spawn_on_foot() {
-    let spawn = Vec3::new(5.0, 0.7, -5.0);
+    let spawn = Vec3::new(5.0, crate::world::PLAYER_RESPAWN_Y, -5.0);
     let migrated = migrate_old_map_save(save_from_version(3), spawn);
-    assert_eq!(migrated.player.position, [5.0, 0.7, -5.0]);
+    assert_eq!(migrated.player.position, spawn.to_array());
     assert_eq!(migrated.player.rotation_y, 0.0);
     assert!(!migrated.player.in_vehicle);
     assert_eq!(migrated.player.current_vehicle_id, None);
@@ -526,7 +526,10 @@ fn loading_an_old_map_save_puts_the_player_at_the_map_spawn() {
     let tracker = app.world().resource::<SaveTaskTracker>();
     let loaded = tracker.pending_load_data.as_ref().expect("讀檔任務完成");
     let spawn = crate::world::ximending_layout().spawn;
-    assert_eq!(loaded.player.position, [spawn.x, 0.7, spawn.y]);
+    assert_eq!(
+        loaded.player.position,
+        [spawn.x, crate::world::PLAYER_RESPAWN_Y, spawn.y]
+    );
     assert!(!loaded.player.in_vehicle);
     assert_eq!(loaded.world.destroyed_object_ids, [] as [u32; 0]);
 }
@@ -540,7 +543,7 @@ fn old_map_save_forgets_destroyed_objects_but_keeps_the_rest() {
 
 #[test]
 fn current_map_save_is_left_alone() {
-    let migrated = migrate_old_map_save(save_from_version(MAP_REBUILD_SAVE_VERSION), Vec3::ZERO);
+    let migrated = migrate_old_map_save(save_from_version(SAVE_VERSION), Vec3::ZERO);
     assert_eq!(migrated.player.position, [30.0, 0.7, -40.0]);
     assert_eq!(migrated.player.rotation_y, 1.5);
     assert!(migrated.player.in_vehicle);
@@ -567,4 +570,27 @@ fn test_inconsistent_vehicle_state_serializes() {
     let loaded: SaveData = serde_json::from_str(&json).unwrap();
     assert!(loaded.player.in_vehicle);
     assert!(loaded.player.current_vehicle_id.is_none());
+}
+
+#[test]
+fn a_save_from_before_the_ground_level_change_only_has_the_player_lifted() {
+    // 版本 5 是同一張地圖的存檔，只是站立高度比現在低（當時插在地面裡）：
+    // 玩家的高度拉到站在路面上的高度，位置、朝向、已破壞物件清單都留著
+    let before = save_from_version(5);
+    let migrated = migrate_old_map_save(before.clone(), Vec3::ZERO);
+    assert_eq!(
+        migrated.player.position,
+        [30.0, crate::world::PLAYER_RESPAWN_Y, -40.0]
+    );
+    assert_eq!(migrated.player.rotation_y, before.player.rotation_y);
+    assert_ne!(before.world.destroyed_object_ids, [] as [u32; 0]);
+    assert_eq!(
+        migrated.world.destroyed_object_ids,
+        before.world.destroyed_object_ids
+    );
+    // 存檔時人在高處（例如屋頂）的，高度不動
+    let mut on_a_roof = save_from_version(5);
+    on_a_roof.player.position = [30.0, 12.0, -40.0];
+    let migrated = migrate_old_map_save(on_a_roof, Vec3::ZERO);
+    assert_eq!(migrated.player.position, [30.0, 12.0, -40.0]);
 }

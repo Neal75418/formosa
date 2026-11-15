@@ -596,7 +596,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().get::<Transform>(player).unwrap().translation,
-            Vec3::new(5.0, 0.7, -5.0)
+            Vec3::new(5.0, crate::world::PLAYER_RESPAWN_Y, -5.0)
         );
     }
 }

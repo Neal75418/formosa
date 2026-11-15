@@ -74,13 +74,7 @@ pub fn enemy_spawn_system(
     let distance: f32 = min_spawn_distance
         + rng.random::<f32>() * (timer.spawn_radius - min_spawn_distance).max(5.0);
 
-    // 計算正確的生成高度（碰撞體中心高度 = half_height + radius）
-    // 新的碰撞體參數：Gangster (0.45, 0.25), Thug (0.50, 0.28), Boss (0.55, 0.30)
-    let spawn_height = match enemy_type {
-        EnemyType::Gangster => 0.45 + 0.25,                   // 0.70
-        EnemyType::Thug | EnemyType::Military => 0.50 + 0.28, // 0.78（Military 與 Thug 相同體型）
-        EnemyType::Boss => 0.55 + 0.30,                       // 0.85
-    };
+    let spawn_height = standing_height(enemy_type);
 
     let spawn_pos = Vec3::new(
         player_pos.x + angle.cos() * distance,
@@ -105,6 +99,17 @@ pub fn enemy_spawn_system(
         spawn_pos.z,
         current_count + 1
     );
+}
+
+/// 敵人站在地面上時身體中心的高度：碰撞體的底（中心下方「半高＋半徑」）貼著地面。
+/// Gangster (0.45, 0.25)、Thug 與 Military (0.50, 0.28)、Boss (0.55, 0.30)
+fn standing_height(enemy_type: EnemyType) -> f32 {
+    let half = match enemy_type {
+        EnemyType::Gangster => 0.45 + 0.25,
+        EnemyType::Thug | EnemyType::Military => 0.50 + 0.28,
+        EnemyType::Boss => 0.55 + 0.30,
+    };
+    crate::world::ROAD_Y + half
 }
 
 /// 生成單個敵人（人形模型 - 有關節的完整人體）
@@ -656,4 +661,58 @@ pub fn enemy_death_system(
 ) {
     // 此系統已棄用，所有敵人死亡處理已移至 death_system
     // 保留空實現以維持系統註冊相容性
+}
+
+#[cfg(test)]
+mod standing_height_tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[test]
+    fn enemies_spawn_with_their_collider_resting_on_the_ground() {
+        // 每種敵人生成時碰撞體的底都貼著地面：插在地面裡的話角色控制器不會把它推出來，腳就埋在路面下
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Startup, setup_enemy_visuals);
+        app.update();
+        let kinds = [
+            EnemyType::Gangster,
+            EnemyType::Thug,
+            EnemyType::Military,
+            EnemyType::Boss,
+        ];
+        for enemy_type in kinds {
+            app.world_mut()
+                .run_system_once(move |mut commands: Commands, visuals: Res<EnemyVisuals>| {
+                    let mut rng = rand::rng();
+                    spawn_enemy(
+                        &AiConfig::default(),
+                        &mut commands,
+                        &visuals,
+                        Vec3::new(0.0, standing_height(enemy_type), 0.0),
+                        enemy_type,
+                        &mut rng,
+                    );
+                })
+                .unwrap();
+        }
+        let world = app.world_mut();
+        let bottoms: Vec<f32> = world
+            .query::<(&Transform, &Collider)>()
+            .iter(world)
+            .map(|(transform, collider)| {
+                transform.translation.y + collider.raw.compute_local_aabb().mins.y
+            })
+            .collect();
+        assert_eq!(bottoms.len(), kinds.len());
+        for bottom in bottoms {
+            assert!(
+                (bottom - crate::world::ROAD_Y).abs() < 0.03,
+                "碰撞體底在 {bottom}"
+            );
+        }
+    }
 }

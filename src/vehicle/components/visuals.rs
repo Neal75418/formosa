@@ -7,8 +7,25 @@ use crate::core::{lifetime_fade_alpha, lifetime_linear_alpha};
 use bevy::prelude::*;
 
 /// Vehicle visual root for applying roll/pitch/lean without affecting physics.
+/// `rest_y`：外觀相對車身中心的高度（見 [`rest_pose`]）
 #[derive(Component)]
-pub struct VehicleVisualRoot;
+pub struct VehicleVisualRoot {
+    pub rest_y: f32,
+}
+
+/// 車子停在地上時的姿勢：(碰撞體半高, 外觀相對車身中心的高度)。
+/// 車身中心在地面上方「碰撞體半高」處，碰撞體的底剛好貼地（改由物理接手時不會彈起或下沉）；
+/// 外觀再移到輪底也落在同一個高度
+pub fn rest_pose(vehicle_type: super::VehicleType) -> (f32, f32) {
+    match vehicle_type {
+        // 底盤高 0.6、輪半徑 0.35：輪底在外觀原點下方 0.65
+        super::VehicleType::Car | super::VehicleType::Taxi => (0.75, -0.10),
+        // 底盤高 1.2：輪底在外觀原點下方 0.95
+        super::VehicleType::Bus => (0.75, 0.20),
+        // 輪底在外觀原點下方 0.40
+        super::VehicleType::Scooter => (0.5, -0.10),
+    }
+}
 
 /// 標記車身底盤 mesh（用於損壞變形與材質暗化）
 #[derive(Component)]

@@ -5,7 +5,7 @@ use super::vehicle_damage::BodyPartDamage;
 use super::*;
 use crate::core::math::look_rotation_y_flat;
 use crate::core::VEHICLE_COLLISION_GROUPS;
-use crate::world::MapLayout;
+use crate::world::{MapLayout, ROAD_Y};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
@@ -360,6 +360,7 @@ pub fn spawn_npc_vehicle(
         VehicleType::Scooter => (Vec3::new(0.6, 0.4, 1.8), 0.6),
     };
     let preset = VehiclePreset::for_type(vehicle_type);
+    let (half_height, rest_y) = rest_pose(vehicle_type);
 
     // 主要實體 (Root) - 負責物理和邏輯，但不負責渲染主車身 (由子實體負責，或保留透明/基礎幾何?)
     // 為了簡單，我們讓 Root 只有 Collider 和 Logic，渲染全交給 children?
@@ -370,7 +371,7 @@ pub fn spawn_npc_vehicle(
         .spawn((
             // 空間組件 (完整的 SpatialBundle 替代)
             Transform {
-                translation: position + Vec3::new(0.0, 0.5, 0.0), // 稍微提高
+                translation: position + Vec3::Y * (ROAD_Y + half_height),
                 rotation,
                 ..default()
             },
@@ -379,7 +380,7 @@ pub fn spawn_npc_vehicle(
             InheritedVisibility::default(),
             ViewVisibility::default(),
             // 物理組件
-            Collider::cuboid(chassis_size.x / 2.0, 0.75, chassis_size.z / 2.0),
+            Collider::cuboid(chassis_size.x / 2.0, half_height, chassis_size.z / 2.0),
             RigidBody::KinematicPositionBased,
             VehiclePhysicsMode::Kinematic,
             VEHICLE_COLLISION_GROUPS, // NPC 載具與角色、載具、靜態物碰撞
@@ -400,12 +401,12 @@ pub fn spawn_npc_vehicle(
         .with_children(|parent| {
             parent
                 .spawn((
-                    Transform::default(),
+                    Transform::from_xyz(0.0, rest_y, 0.0),
                     GlobalTransform::default(),
                     Visibility::default(),
                     InheritedVisibility::default(),
                     ViewVisibility::default(),
-                    VehicleVisualRoot,
+                    VehicleVisualRoot { rest_y },
                 ))
                 .with_children(|parent| {
                     spawn_vehicle_body(
@@ -500,6 +501,7 @@ pub fn spawn_scooter(
     let body_length = 1.6;
     let body_width = 0.5;
     let seat_height = 0.8;
+    let (half_height, rest_y) = rest_pose(VehicleType::Scooter);
 
     // 車身材質（唯一需要按顏色創建的材質）
     let body_mat = create_body_material(materials, color, 0.6);
@@ -507,14 +509,14 @@ pub fn spawn_scooter(
     commands
         .spawn((
             Transform {
-                translation: position + Vec3::new(0.0, 0.4, 0.0),
+                translation: position + Vec3::Y * (ROAD_Y + half_height),
                 rotation,
                 ..default()
             },
             GlobalTransform::default(),
             Visibility::default(),
             // 較小的碰撞體
-            Collider::cuboid(body_width / 2.0, 0.5, body_length / 2.0),
+            Collider::cuboid(body_width / 2.0, half_height, body_length / 2.0),
             RigidBody::KinematicPositionBased,
             VehiclePhysicsMode::Kinematic,
             VEHICLE_COLLISION_GROUPS, // 機車與角色、載具、靜態物碰撞
@@ -527,12 +529,12 @@ pub fn spawn_scooter(
         .with_children(|parent| {
             parent
                 .spawn((
-                    Transform::default(),
+                    Transform::from_xyz(0.0, rest_y, 0.0),
                     GlobalTransform::default(),
                     Visibility::default(),
                     InheritedVisibility::default(),
                     ViewVisibility::default(),
-                    VehicleVisualRoot,
+                    VehicleVisualRoot { rest_y },
                 ))
                 .with_children(|parent| {
                     spawn_scooter_body_parts(

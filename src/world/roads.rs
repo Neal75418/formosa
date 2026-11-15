@@ -5,6 +5,7 @@
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
+use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS, SIDEWALK_LIFT};
 use super::map_data::{RoadAxis, SIDEWALK_WIDTH};
 
 // ============================================================================
@@ -100,12 +101,14 @@ pub fn spawn_lane_markings(
     };
 
     // 雙黃線 - 使用 Cuboid 確保正確的水平方向
-    let line_height = 0.01; // 非常薄的高度
+    let line_height = MARKING_THICKNESS;
     for offset in [-gap_vec, gap_vec] {
         parent.spawn((
             Mesh3d(meshes.add(Cuboid::new(lx, line_height, lz))),
             MeshMaterial3d(line_mat.clone()),
-            Transform::from_translation(Vec3::new(0.0, 0.01 + line_height / 2.0, 0.0) + offset),
+            Transform::from_translation(
+                Vec3::new(0.0, LANE_LINE_TOP - line_height / 2.0, 0.0) + offset,
+            ),
             GlobalTransform::default(),
         ));
     }
@@ -134,9 +137,15 @@ pub fn spawn_sidewalks(
 
     let offset = (drive_width / 2.0) + (SIDEWALK_WIDTH / 2.0);
     let offsets = if layout.is_horizontal {
-        [Vec3::new(0.0, 0.25, offset), Vec3::new(0.0, 0.25, -offset)]
+        [
+            Vec3::new(0.0, SIDEWALK_LIFT, offset),
+            Vec3::new(0.0, SIDEWALK_LIFT, -offset),
+        ]
     } else {
-        [Vec3::new(offset, 0.25, 0.0), Vec3::new(-offset, 0.25, 0.0)]
+        [
+            Vec3::new(offset, SIDEWALK_LIFT, 0.0),
+            Vec3::new(-offset, SIDEWALK_LIFT, 0.0),
+        ]
     };
 
     for sidewalk_offset in offsets {
@@ -218,7 +227,10 @@ pub fn zebra_stripes(center: Vec3, length: f32, is_east_west: bool) -> Vec<(Vec3
                 // 沿 Z 延伸：條紋沿 Z 排開，每條沿 X 長 5 m
                 (center.x, center.z + offset, crossing_width, stripe_width)
             };
-            (Vec3::new(x, center.y + 0.02, z), Vec3::new(sx, 0.02, sz))
+            (
+                Vec3::new(x, center.y, z),
+                Vec3::new(sx, MARKING_THICKNESS, sz),
+            )
         })
         .collect()
 }
@@ -253,11 +265,17 @@ mod tests {
         assert_eq!(stripes.len(), 15);
         assert_eq!(
             stripes[0],
-            (Vec3::new(-7.0, 0.08, -10.0), Vec3::new(0.5, 0.02, 5.0))
+            (
+                Vec3::new(-7.0, 0.06, -10.0),
+                Vec3::new(0.5, MARKING_THICKNESS, 5.0)
+            )
         );
         assert_eq!(
             stripes[14],
-            (Vec3::new(7.0, 0.08, -10.0), Vec3::new(0.5, 0.02, 5.0))
+            (
+                Vec3::new(7.0, 0.06, -10.0),
+                Vec3::new(0.5, MARKING_THICKNESS, 5.0)
+            )
         );
     }
 
@@ -267,11 +285,17 @@ mod tests {
         assert_eq!(stripes.len(), 16);
         assert_eq!(
             stripes[0],
-            (Vec3::new(-10.0, 0.08, 42.5), Vec3::new(5.0, 0.02, 0.5))
+            (
+                Vec3::new(-10.0, 0.06, 42.5),
+                Vec3::new(5.0, MARKING_THICKNESS, 0.5)
+            )
         );
         assert_eq!(
             stripes[15],
-            (Vec3::new(-10.0, 0.08, 57.5), Vec3::new(5.0, 0.02, 0.5))
+            (
+                Vec3::new(-10.0, 0.06, 57.5),
+                Vec3::new(5.0, MARKING_THICKNESS, 0.5)
+            )
         );
     }
 

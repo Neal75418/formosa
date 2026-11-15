@@ -39,9 +39,12 @@ fn check_obstacle(
     let rapier = rapier_context.single().ok()?;
     let vehicle_pos = vehicle_transform.translation;
     let vehicle_forward = vehicle_transform.forward().as_vec3();
-    let ray_origin = vehicle_pos
-        + Vec3::new(0.0, config.obstacle_check_height, 0.0)
-        + vehicle_forward * config.ray_forward_offset;
+    // 射線的高度以地面為基準，不跟著車身中心走：每種車的車身中心高度不同，站著的人碰撞體頂端離地 1.4 m 以上
+    let ray_origin = Vec3::new(
+        vehicle_pos.x,
+        crate::world::ROAD_Y + config.obstacle_check_height,
+        vehicle_pos.z,
+    ) + vehicle_forward * config.ray_forward_offset;
 
     // 射線只偵測車和人，不看靜態的東西和建築：車照路線開，轉彎時射線會掃到路邊的牆，
     // 而煞車狀態不會自己解除，一煞就永遠停在那裡。建築沒設碰撞群組（預設屬於所有群組），要另外排除

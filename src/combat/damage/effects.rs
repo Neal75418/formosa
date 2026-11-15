@@ -416,8 +416,9 @@ pub fn armor_shard_update_system(
         transform.rotation = rotation_delta * transform.rotation;
 
         // 碰到地面停止
-        if transform.translation.y < 0.02 {
-            transform.translation.y = 0.02;
+        let ground = crate::world::ROAD_Y + 0.02;
+        if transform.translation.y < ground {
+            transform.translation.y = ground;
             shard.velocity = Vec3::ZERO;
             shard.angular_velocity *= 0.5;
             // 加速消失

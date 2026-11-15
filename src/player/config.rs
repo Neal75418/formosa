@@ -58,7 +58,7 @@ impl Default for PlayerInteractionConfig {
         Self {
             vehicle_entry_distance: 4.0,
             ray_origin_height: 0.5,
-            exit_ground_offset: 0.7,
+            exit_ground_offset: crate::world::PLAYER_RESPAWN_Y,
             witness_range: 20.0,
         }
     }

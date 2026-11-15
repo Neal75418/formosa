@@ -331,11 +331,12 @@ fn update_debris_physics(debris: &mut Debris, transform: &mut Transform, dt: f32
 
 /// 處理碎片地面碰撞
 fn handle_debris_ground_collision(debris: &mut Debris, transform: &mut Transform) {
-    if transform.translation.y >= 0.05 {
+    let ground = crate::world::ROAD_Y + 0.05;
+    if transform.translation.y >= ground {
         return;
     }
 
-    transform.translation.y = 0.05;
+    transform.translation.y = ground;
 
     // 彈跳
     if debris.bounce_count < 2 && debris.velocity.y.abs() > 1.0 {

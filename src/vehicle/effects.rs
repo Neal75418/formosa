@@ -263,7 +263,8 @@ pub fn tire_track_spawn_system(
             let wheel_offset = get_wheel_lateral_offset(vehicle.vehicle_type, side);
             let track_pos = transform.translation
                 + transform.rotation * (rear_offset + Vec3::new(wheel_offset, 0.0, 0.0));
-            let ground_pos = Vec3::new(track_pos.x, 0.02, track_pos.z);
+            // 貼在路面上方一點點：頂面比斑馬線高、比人行道低
+            let ground_pos = Vec3::new(track_pos.x, crate::world::ROAD_Y + 0.016, track_pos.z);
 
             commands.spawn((
                 Mesh3d(visuals.tire_track_mesh.clone()),

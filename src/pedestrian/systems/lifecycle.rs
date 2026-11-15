@@ -43,8 +43,12 @@ pub fn setup_pedestrian_visuals(
 
 /// 行人路線上相鄰路徑點的間距
 const WAYPOINT_SPACING: f32 = 20.0;
-/// 行人路徑點的高度
-const WAYPOINT_Y: f32 = 0.25;
+/// 行人路徑點的高度：在路面上
+const WAYPOINT_Y: f32 = crate::world::ROAD_Y;
+/// 行人身體中心到腳底的距離；碰撞體的底也在這裡
+const FEET_BELOW_CENTER: f32 = 0.75;
+/// 行人碰撞體的半徑
+const BODY_RADIUS: f32 = 0.25;
 
 /// 行人路徑：每段路的兩側各一條（往返），由路網推算
 pub(crate) fn pedestrian_paths(layout: &MapLayout) -> PedestrianPaths {
@@ -168,7 +172,6 @@ fn spawn_pedestrian(
     let indices = visuals.random_indices();
 
     // 人體尺寸常數
-    let body_height = 1.7;
     let head_radius = 0.12;
     let torso_height = 0.5;
     let leg_height = 0.45;
@@ -188,7 +191,7 @@ fn spawn_pedestrian(
     commands
         .spawn((
             // 根實體 Transform 組件
-            Transform::from_translation(position + Vec3::new(0.0, body_height / 2.0, 0.0))
+            Transform::from_translation(position + Vec3::Y * FEET_BELOW_CENTER)
                 .with_rotation(rotation),
             GlobalTransform::default(),
             Visibility::default(),
@@ -232,7 +235,7 @@ fn spawn_pedestrian(
         .insert((
             // 物理組件（分開 insert 以符合 Bundle 大小限制）
             RigidBody::KinematicPositionBased,
-            Collider::capsule_y(body_height / 2.0 - 0.2, 0.25),
+            Collider::capsule_y(FEET_BELOW_CENTER - BODY_RADIUS, BODY_RADIUS),
             PEDESTRIAN_COLLISION_GROUPS,
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(0.01),
@@ -558,7 +561,7 @@ mod tests {
         assert_eq!(paths.sidewalk_paths.len(), layout.segments.len() * 2);
         for path in &paths.sidewalk_paths {
             assert!(path.ping_pong && path.waypoints.len() >= 2);
-            assert!(path.waypoints.iter().all(|p| p.y == 0.25));
+            assert!(path.waypoints.iter().all(|p| p.y == WAYPOINT_Y));
         }
     }
 
@@ -686,5 +689,74 @@ mod tests {
         assert!(s[1].x > 0.0 && s[5].x < 0.0, "西：{s:?}");
         assert!(s[2].z < 0.0 && s[6].z > 0.0, "南：{s:?}");
         assert!(s[3].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
+    }
+
+    #[test]
+    fn a_pedestrian_spawns_with_feet_and_collider_on_the_ground() {
+        use bevy::ecs::system::RunSystemOnce;
+        // 行人生成在路徑點上：碰撞體的底和看得到的腳底都要貼著路面，不浮著也不陷進去
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        let point = Vec3::new(3.0, WAYPOINT_Y, 4.0);
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>| {
+                    let visuals = PedestrianVisuals::new(&mut meshes, &mut materials);
+                    spawn_pedestrian(
+                        &mut commands,
+                        point,
+                        vec![point, point + Vec3::X * 10.0],
+                        0,
+                        false,
+                        &PedestrianConfig::default(),
+                        &visuals,
+                    );
+                },
+            )
+            .unwrap();
+        app.update();
+        let world = app.world_mut();
+        let (root, bottom) = world
+            .query::<(Entity, &Transform, &Collider)>()
+            .iter(world)
+            .map(|(entity, transform, collider)| {
+                (
+                    entity,
+                    transform.translation.y + collider.raw.compute_local_aabb().mins.y,
+                )
+            })
+            .next()
+            .expect("有行人");
+        // 腳底：行人身上所有 mesh 的最低點
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut lowest = f32::INFINITY;
+        let mut stack = vec![root];
+        while let Some(entity) = stack.pop() {
+            if let Some(children) = world.get::<Children>(entity) {
+                stack.extend(children.iter());
+            }
+            let (Some(mesh), Some(global)) = (
+                world.get::<Mesh3d>(entity),
+                world.get::<GlobalTransform>(entity),
+            ) else {
+                continue;
+            };
+            if let Some(positions) = meshes
+                .get(&mesh.0)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+            {
+                for p in positions {
+                    lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
+                }
+            }
+        }
+        let ground = crate::world::ROAD_Y;
+        assert!((bottom - ground).abs() < 0.03, "碰撞體底在 {bottom}");
+        assert!((lowest - ground).abs() < 0.03, "腳底在 {lowest}");
     }
 }

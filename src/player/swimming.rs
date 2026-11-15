@@ -100,7 +100,7 @@ pub fn player_water_detection_system(
     query: Query<(Entity, &Transform), With<Player>>,
     swimming_query: Query<&PlayerSwimming>,
 ) {
-    // 上下車途中和在車上，玩家高度會被設成車的高度（停著的機車車心只有 0.4），不是在水裡
+    // 上下車途中和在車上，玩家高度會被設成車的高度（機車的車身中心比站立高度低），不是在水裡
     if game_state.player_in_vehicle || transition.is_animating() {
         return;
     }

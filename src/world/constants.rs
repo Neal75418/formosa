@@ -4,19 +4,35 @@
 
 use bevy::prelude::*;
 
-/// 道路 Y 軸高度
-pub const ROAD_Y: f32 = 0.05;
+/// 車行道路面的高度：貼著物理地面的頂面，車輪和玩家的碰撞體底都落在這個高度
+pub const ROAD_Y: f32 = super::map_data::GROUND_HALF_THICKNESS;
 
-/// 徒步區鋪面比車行道高的距離
-pub const PAVING_LIFT: f32 = 0.15;
+/// 人行道比車行道高的距離：只用來決定誰蓋住誰（蓋過車道標線），不是路緣的高度
+pub const SIDEWALK_LIFT: f32 = 0.025;
+
+/// 徒步區鋪面比車行道高的距離：只用來決定誰蓋住誰（鋪面蓋在人行道上面）
+pub const PAVING_LIFT: f32 = 0.03;
 
 // 玩家重生（出生點在地圖資料檔）
-/// 重生時角色 Y 軸高度（含角色自身高度偏移）
-pub const PLAYER_RESPAWN_Y: f32 = 0.7;
+/// 玩家站在地面上時身體中心的高度：碰撞體的底（中心下方 0.7 m）貼著地面。重生、下車時放回這個高度
+pub const PLAYER_RESPAWN_Y: f32 = ROAD_Y + 0.7;
 
-// 路面標線
-/// 路面標線 Y 軸偏移（避免 Z-fighting）
-pub const ROAD_MARKING_Y_OFFSET: f32 = 0.01;
+// 路面上各層比車行道高多少。由下往上：車道標線、斑馬線、人行道、徒步區鋪面，
+// 上面那一層蓋住下面的；相鄰兩層的間距都大於 1 mm
+/// 車道標線與斑馬線的厚度
+pub const MARKING_THICKNESS: f32 = 0.006;
+/// 車道標線的頂面
+pub const LANE_LINE_TOP: f32 = 0.010;
+/// 斑馬線的頂面（蓋在車道標線上面、被人行道與鋪面蓋住）
+pub const ZEBRA_TOP: f32 = 0.018;
+// 各層由下往上的順序在編譯時就檢查
+const _: () = assert!(
+    LANE_LINE_TOP + 0.001 < ZEBRA_TOP - MARKING_THICKNESS
+        && ZEBRA_TOP + 0.002 < SIDEWALK_LIFT
+        && SIDEWALK_LIFT + 0.002 < PAVING_LIFT
+);
+/// 斑馬線條紋的中心比車行道高多少
+pub const ROAD_MARKING_Y_OFFSET: f32 = ZEBRA_TOP - MARKING_THICKNESS / 2.0;
 
 /// 地圖邊界（XZ 平面），由地圖資料檔決定；用於限制 NPC／車輛不駛出地圖
 /// 值略小於邊界牆位置，確保實體在可見區域內

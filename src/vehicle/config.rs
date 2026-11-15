@@ -287,7 +287,7 @@ impl Default for VehicleInputConfig {
 /// NPC 駕駛行為配置
 #[derive(Debug, Clone, Reflect)]
 pub struct NpcDrivingConfig {
-    /// 障礙物檢測高度
+    /// 障礙物檢測射線離地面的高度
     pub obstacle_check_height: f32,
     /// 障礙物檢測最大距離
     pub obstacle_max_distance: f32,
@@ -333,7 +333,7 @@ pub struct NpcDrivingConfig {
 impl Default for NpcDrivingConfig {
     fn default() -> Self {
         Self {
-            obstacle_check_height: 0.6,
+            obstacle_check_height: 1.0,
             obstacle_max_distance: 8.0,
             obstacle_side_max_distance: 4.5,
             obstacle_too_close_distance: 4.0,

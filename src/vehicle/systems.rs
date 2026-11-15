@@ -137,9 +137,9 @@ pub fn vehicle_weather_system() {
 /// Apply visual-only roll/pitch/lean to vehicle meshes.
 pub fn update_vehicle_visuals(
     vehicle_query: Query<(&Vehicle, &VehicleLean, &VehicleBodyDynamics, &VehicleDrift)>,
-    mut visual_query: Query<(&ChildOf, &mut Transform), With<VehicleVisualRoot>>,
+    mut visual_query: Query<(&ChildOf, &mut Transform, &VehicleVisualRoot)>,
 ) {
-    for (parent, mut transform) in &mut visual_query {
+    for (parent, mut transform, visual) in &mut visual_query {
         let Ok((vehicle, lean, body, drift)) = vehicle_query.get(parent.parent()) else {
             continue;
         };
@@ -150,7 +150,7 @@ pub fn update_vehicle_visuals(
             0.0
         };
 
-        transform.translation = Vec3::ZERO;
+        transform.translation = Vec3::Y * visual.rest_y;
         if vehicle.vehicle_type == VehicleType::Scooter {
             transform.rotation =
                 Quat::from_rotation_y(yaw_offset) * Quat::from_rotation_z(-lean.lean_angle);

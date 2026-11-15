@@ -586,3 +586,215 @@ fn the_world_is_the_same_every_time_it_is_built() {
     };
     assert_eq!(positions(&mut built_world()), positions(&mut built_world()));
 }
+
+#[test]
+fn ground_and_road_surfaces_lie_where_things_stand() {
+    // 角色、行人、車輪站在物理地面的頂面上。看得到的地面與路面（大片的水平平面）都要貼著那個高度：
+    // 低不超過 2 cm、高不超過 3 cm，不然站在上面的東西看起來會浮著或陷進去
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let top = layout.ground_center.y + layout.ground_collider_half_extents.y;
+    let world = app.world_mut();
+    let mut surfaces = world.query::<(&Mesh3d, &GlobalTransform)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut count = 0;
+    let mut off: Vec<i32> = Vec::new();
+    for (mesh, transform) in surfaces.iter(world) {
+        let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        else {
+            continue;
+        };
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in positions {
+            min = min.min(Vec3::from(*p));
+            max = max.max(Vec3::from(*p));
+        }
+        let size = max - min;
+        // 大片的水平平面：沒有厚度、兩邊都至少 2 m
+        if size.y.abs() > 1e-4 || size.x < 2.0 || size.z < 2.0 {
+            continue;
+        }
+        count += 1;
+        let y = transform.translation().y;
+        if !(top - 0.02 - 1e-4..=top + 0.03 + 1e-4).contains(&y) {
+            #[allow(clippy::cast_possible_truncation)]
+            let centimetres = (y * 100.0).round() as i32;
+            if !off.contains(&centimetres) {
+                off.push(centimetres);
+            }
+        }
+    }
+    assert!(count >= 30, "只找到 {count} 片");
+    off.sort_unstable();
+    assert_eq!(
+        off,
+        Vec::<i32>::new(),
+        "這些高度（公分）的地面沒有貼著物理地面的頂面（{top} m）"
+    );
+}
+
+/// root 與它底下所有 mesh 的頂點裡，世界座標最低的高度
+fn lowest_visible_point(world: &World, root: Entity) -> f32 {
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut lowest = f32::INFINITY;
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if let Some(children) = world.get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+        let (Some(mesh), Some(global)) = (
+            world.get::<Mesh3d>(entity),
+            world.get::<GlobalTransform>(entity),
+        ) else {
+            continue;
+        };
+        let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        else {
+            continue;
+        };
+        for p in positions {
+            lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
+        }
+    }
+    lowest
+}
+
+#[test]
+fn vehicles_sit_on_the_ground_wheels_and_collider() {
+    // 每台車看得到的最低點（輪底）要貼著物理地面的頂面，不陷進去也不浮著（±3 cm）。
+    // 碰撞體的底也要在同一個高度：玩家上車後車子改由物理接手，會落在碰撞體的底上
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let top = layout.ground_center.y + layout.ground_collider_half_extents.y;
+    let world = app.world_mut();
+    let vehicles: Vec<(Entity, String, f32)> = world
+        .query::<(Entity, &Vehicle, &GlobalTransform, &Collider)>()
+        .iter(world)
+        .map(|(entity, vehicle, global, collider)| {
+            let half = collider.as_cuboid().expect("要是方塊").half_extents();
+            (
+                entity,
+                format!("{:?}", vehicle.vehicle_type),
+                global.translation().y - half.y,
+            )
+        })
+        .collect();
+    assert!(
+        vehicles.len() > INITIAL_TRAFFIC.len(),
+        "{} 台",
+        vehicles.len()
+    );
+    let mut wrong: Vec<String> = Vec::new();
+    for (entity, kind, collider_bottom) in vehicles {
+        let lowest = lowest_visible_point(world, entity);
+        if (collider_bottom - top).abs() > 0.03 || (lowest - top).abs() > 0.03 {
+            let line = format!("{kind}：最低點 {lowest:.2}、碰撞體底 {collider_bottom:.2}");
+            if !wrong.contains(&line) {
+                wrong.push(line);
+            }
+        }
+    }
+    wrong.sort();
+    assert_eq!(wrong, Vec::<String>::new(), "物理地面的頂面在 {top}");
+}
+
+#[test]
+fn road_layers_stack_in_a_fixed_order() {
+    use crate::world::{MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT, ZEBRA_TOP};
+    // 由下往上：地面平板、柏油、車道標線、斑馬線、人行道、徒步區鋪面。上面的蓋住下面的，
+    // 順序錯了會整片被蓋掉（例如斑馬線畫到人行道上、地面蓋住柏油）
+    let mut app = built_world();
+    let world = app.world_mut();
+    let mut meshes_query = world.query::<(&Mesh3d, &GlobalTransform)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    // 大片水平平面出現過的高度、薄薄一片的標線頂面（都取到 0.1 mm）
+    let mut planes: Vec<i32> = Vec::new();
+    let (mut lowest_marking, mut highest_marking) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (mesh, transform) in meshes_query.iter(world) {
+        let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        else {
+            continue;
+        };
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in positions {
+            min = min.min(Vec3::from(*p));
+            max = max.max(Vec3::from(*p));
+        }
+        let size = max - min;
+        let y = transform.translation().y;
+        if size.y.abs() < 1e-4 && size.x >= 2.0 && size.z >= 2.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            let tenth_mm = (y * 10_000.0).round() as i32;
+            if !planes.contains(&tenth_mm) {
+                planes.push(tenth_mm);
+            }
+        } else if (size.y - MARKING_THICKNESS).abs() < 1e-4 && size.x.max(size.z) >= 2.0 {
+            lowest_marking = lowest_marking.min(y - size.y / 2.0);
+            highest_marking = highest_marking.max(y + size.y / 2.0);
+        }
+    }
+    planes.sort_unstable();
+    #[allow(clippy::cast_possible_truncation)]
+    let expected: Vec<i32> = [
+        ROAD_Y - 0.01,
+        ROAD_Y,
+        ROAD_Y + SIDEWALK_LIFT,
+        ROAD_Y + PAVING_LIFT,
+    ]
+    .map(|y| (y * 10_000.0).round() as i32)
+    .to_vec();
+    assert_eq!(
+        planes, expected,
+        "地面平板、柏油、人行道、鋪面的高度（0.1 mm）"
+    );
+    assert!(
+        expected.windows(2).all(|pair| pair[0] < pair[1]),
+        "{expected:?}"
+    );
+    // 標線都在柏油上面、人行道下面；斑馬線蓋在車道標線上面
+    assert!(
+        lowest_marking > ROAD_Y + 0.002,
+        "最低的標線底在 {lowest_marking}"
+    );
+    assert!(
+        highest_marking < ROAD_Y + SIDEWALK_LIFT - 0.002,
+        "最高的標線頂在 {highest_marking}"
+    );
+    assert!((highest_marking - (ROAD_Y + ZEBRA_TOP)).abs() < 1e-4);
+}
+
+#[test]
+fn the_player_stands_on_the_ground_at_spawn_respawn_and_exit() {
+    use crate::player::{Player, PlayerConfig};
+    use crate::world::{PLAYER_RESPAWN_Y, ROAD_Y};
+    // 玩家碰撞體的底要貼著物理地面的頂面：生成時插在地面裡的話，角色控制器不會把它推出來，
+    // 腳就一直埋在路面下
+    let mut app = built_world();
+    let world = app.world_mut();
+    let (y, bottom) = world
+        .query_filtered::<(&Transform, &Collider), With<Player>>()
+        .iter(world)
+        .map(|(transform, collider)| {
+            let y = transform.translation.y;
+            (y, y + collider.raw.compute_local_aabb().mins.y)
+        })
+        .next()
+        .expect("有玩家");
+    assert!((bottom - ROAD_Y).abs() < 0.03, "碰撞體底在 {bottom}");
+    // 重生、下車時放回同一個高度
+    assert!(
+        (PLAYER_RESPAWN_Y - y).abs() < 1e-3,
+        "重生在 {PLAYER_RESPAWN_Y}"
+    );
+    let exit = PlayerConfig::default().interaction.exit_ground_offset;
+    assert!((exit - y).abs() < 1e-3, "下車在 {exit}");
+}

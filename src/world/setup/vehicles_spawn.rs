@@ -17,7 +17,7 @@ pub(super) fn setup_player_and_vehicles(
     layout: &MapLayout,
 ) {
     // 玩家生成：地圖資料的出生點
-    let start_pos = Vec3::new(layout.spawn.x, 0.0, layout.spawn.y);
+    let start_pos = Vec3::new(layout.spawn.x, crate::world::ROAD_Y, layout.spawn.y);
 
     spawn_player_character(
         commands,
@@ -68,8 +68,9 @@ fn spawn_vehicle(
     color: Color,
 ) {
     use crate::vehicle::{
-        VehicleHealth, VehicleId, VehiclePhysicsMode, VehicleType, VehicleVisualRoot,
+        rest_pose, VehicleHealth, VehicleId, VehiclePhysicsMode, VehicleType, VehicleVisualRoot,
     };
+    use crate::world::ROAD_Y;
 
     let vehicle_type = preset.vehicle.vehicle_type;
 
@@ -80,12 +81,18 @@ fn spawn_vehicle(
         VehicleType::Bus => (Vec3::new(2.8, 1.2, 8.0), 2.5),
     };
 
+    // 這裡的車身都是汽車或公車的外型
+    let (half_height, rest_y) = rest_pose(if vehicle_type == VehicleType::Bus {
+        VehicleType::Bus
+    } else {
+        VehicleType::Car
+    });
     commands
         .spawn((
-            Transform::from_translation(pos + Vec3::new(0.0, 0.5, 0.0)),
+            Transform::from_translation(pos + Vec3::Y * (ROAD_Y + half_height)),
             GlobalTransform::default(),
             Visibility::default(),
-            Collider::cuboid(chassis_size.x / 2.0, 0.75, chassis_size.z / 2.0),
+            Collider::cuboid(chassis_size.x / 2.0, half_height, chassis_size.z / 2.0),
             VehicleHealth::for_vehicle_type(vehicle_type),
             VehicleId::new(),
             VehicleModifications::default(),
@@ -97,10 +104,10 @@ fn spawn_vehicle(
         .with_children(|parent| {
             parent
                 .spawn((
-                    Transform::default(),
+                    Transform::from_xyz(0.0, rest_y, 0.0),
                     GlobalTransform::default(),
                     Visibility::default(),
-                    VehicleVisualRoot,
+                    VehicleVisualRoot { rest_y },
                 ))
                 .with_children(|parent| {
                     // A. 底盤

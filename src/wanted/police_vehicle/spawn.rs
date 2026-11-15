@@ -86,7 +86,7 @@ pub fn spawn_police_car_system(
 
     let spawn_pos = Vec3::new(
         player_pos.x + spawn_dir.x * distance,
-        0.5, // 車輛高度
+        crate::world::ROAD_Y + POLICE_CAR_HALF_HEIGHT, // 碰撞體的底貼著地面
         player_pos.z + spawn_dir.z * distance,
     );
 
@@ -101,6 +101,11 @@ pub fn spawn_police_car_system(
         max_count
     );
 }
+
+/// 警車碰撞體的半高
+const POLICE_CAR_HALF_HEIGHT: f32 = 0.5;
+/// 輪心相對車身中心的高度：輪子半徑 0.35，輪底落在碰撞體的底
+const WHEEL_CENTER_Y: f32 = 0.35 - POLICE_CAR_HALF_HEIGHT;
 
 /// 生成單台警車
 fn spawn_police_car(
@@ -133,7 +138,7 @@ fn spawn_police_car(
         .insert((
             // 物理組件
             RigidBody::Dynamic,
-            Collider::cuboid(1.0, 0.5, 2.25),
+            Collider::cuboid(1.0, POLICE_CAR_HALF_HEIGHT, 2.25),
             POLICE_CAR_COLLISION_GROUPS,
             Velocity::default(),
             ExternalForce::default(),
@@ -184,10 +189,10 @@ fn spawn_police_car(
 
         // 輪胎（四個）
         let wheel_positions = [
-            Vec3::new(-0.9, -0.1, 1.5),  // 左前
-            Vec3::new(0.9, -0.1, 1.5),   // 右前
-            Vec3::new(-0.9, -0.1, -1.5), // 左後
-            Vec3::new(0.9, -0.1, -1.5),  // 右後
+            Vec3::new(-0.9, WHEEL_CENTER_Y, 1.5),  // 左前
+            Vec3::new(0.9, WHEEL_CENTER_Y, 1.5),   // 右前
+            Vec3::new(-0.9, WHEEL_CENTER_Y, -1.5), // 左後
+            Vec3::new(0.9, WHEEL_CENTER_Y, -1.5),  // 右後
         ];
 
         for pos in wheel_positions {
@@ -281,6 +286,33 @@ mod tests {
             assert!(pos.with_y(0.0).dot(ahead) <= 1e-3, "警車生在 {pos}");
             // 警車要屬於車輛群組：NPC 車的避障射線只看車和人
             assert_eq!(groups.memberships, crate::core::COLLISION_GROUP_VEHICLE);
+            // 碰撞體（半高 0.5）的底貼著地面，輪底（半徑 0.35）也在同一個高度：不浮著、不陷進去
+            assert!(
+                (pos.y - 0.5 - crate::world::ROAD_Y).abs() < 0.03,
+                "車身中心在 {}",
+                pos.y
+            );
+            let wheel = app
+                .world()
+                .resource::<PoliceCarVisuals>()
+                .wheel_mesh
+                .clone();
+            let wheels: Vec<f32> = app
+                .world()
+                .get::<Children>(car)
+                .expect("有外觀")
+                .iter()
+                .filter(|child| {
+                    app.world()
+                        .get::<Mesh3d>(*child)
+                        .is_some_and(|m| m.0 == wheel)
+                })
+                .map(|child| app.world().get::<Transform>(child).unwrap().translation.y)
+                .collect();
+            assert_eq!(wheels.len(), 4);
+            for y in wheels {
+                assert!((y - 0.35 + 0.5).abs() < 0.03, "輪心在車身中心的 {y}");
+            }
             app.world_mut().entity_mut(car).despawn();
         }
     }

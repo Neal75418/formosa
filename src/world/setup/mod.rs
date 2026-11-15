@@ -160,6 +160,9 @@ fn moon_material() -> StandardMaterial {
 /// 邊緣要遠到被霧完全蓋住，否則街道盡頭會看到地面在天空前截斷
 const GROUND_VISUAL_SIZE: f32 = 2000.0;
 
+/// 地面平板比碰撞體頂面低多少（讓鋪在上面的路面蓋得住它）
+const GROUND_VISUAL_DROP: f32 = 0.01;
+
 /// 地面生成
 fn setup_ground(
     commands: &mut Commands,
@@ -168,27 +171,36 @@ fn setup_ground(
     layout: &MapLayout,
 ) {
     // === 1. 地面：中心與碰撞體取自地圖資料 ===
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                Plane3d::default()
-                    .mesh()
-                    .size(GROUND_VISUAL_SIZE, GROUND_VISUAL_SIZE),
+    // 看得到的那一片放在碰撞體頂面下方一點點：東西站在頂面上，路面再鋪在它上面
+    let visual_y = layout.ground_collider_half_extents.y - GROUND_VISUAL_DROP;
+    commands
+        .spawn((
+            Transform::from_translation(layout.ground_center),
+            Visibility::default(),
+            RigidBody::Fixed,
+            Collider::cuboid(
+                layout.ground_collider_half_extents.x,
+                layout.ground_collider_half_extents.y,
+                layout.ground_collider_half_extents.z,
             ),
-        ),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.18, 0.18, 0.20), // 深色瀝青地面基底
-            perceptual_roughness: 0.85,
-            ..default()
-        })),
-        Transform::from_translation(layout.ground_center),
-        RigidBody::Fixed,
-        Collider::cuboid(
-            layout.ground_collider_half_extents.x,
-            layout.ground_collider_half_extents.y,
-            layout.ground_collider_half_extents.z,
-        ),
-    ));
+        ))
+        .with_children(|ground| {
+            ground.spawn((
+                Mesh3d(
+                    meshes.add(
+                        Plane3d::default()
+                            .mesh()
+                            .size(GROUND_VISUAL_SIZE, GROUND_VISUAL_SIZE),
+                    ),
+                ),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.18, 0.18, 0.20), // 深色瀝青地面基底
+                    perceptual_roughness: 0.85,
+                    ..default()
+                })),
+                Transform::from_xyz(0.0, visual_y, 0.0),
+            ));
+        });
 
     // === 2. 隱形邊界牆（防止玩家和載具離開地圖）：東、西、南、北，由地圖資料推算 ===
     for wall in &layout.walls {

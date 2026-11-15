@@ -24,6 +24,6 @@ pub use physics::{
 };
 pub use presets::VehiclePreset;
 pub use visuals::{
-    DriftSmoke, NitroFlame, TireTrack, VehicleCabinMesh, VehicleChassisMesh, VehicleEffectTracker,
-    VehicleEffectVisuals, VehicleOriginalColor, VehicleVisualRoot,
+    rest_pose, DriftSmoke, NitroFlame, TireTrack, VehicleCabinMesh, VehicleChassisMesh,
+    VehicleEffectTracker, VehicleEffectVisuals, VehicleOriginalColor, VehicleVisualRoot,
 };

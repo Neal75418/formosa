@@ -341,7 +341,7 @@ pub fn spawn_police_system(
 
 /// 生成單個警察 NPC
 #[allow(clippy::too_many_lines)]
-fn spawn_police_officer(
+pub(crate) fn spawn_police_officer(
     commands: &mut Commands,
     position: Vec3,
     visuals: &PoliceVisuals,
@@ -412,6 +412,8 @@ fn spawn_police_officer(
             Collider::capsule_y(OFFICER_CAPSULE_HALF_HEIGHT, OFFICER_CAPSULE_RADIUS),
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(OFFICER_CONTROLLER_OFFSET),
+                // 地圖是平的，不需要往下吸附；追人撞進建築的內角時，吸附會在某一幀把警察拉進地面
+                snap_to_ground: None,
                 ..default()
             },
         ))

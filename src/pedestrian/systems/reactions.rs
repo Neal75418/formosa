@@ -313,6 +313,11 @@ pub fn pedestrian_hit_response_system(
                 // 下降
                 transform.translation.y -= 5.0 * time.delta_secs();
             }
+            // 不低於站立的高度（撞擊方向朝下時，上升的那段也可能被推到地面下）
+            transform.translation.y = transform
+                .translation
+                .y
+                .max(super::lifecycle::STANDING_CENTER_Y);
 
             // 旋轉效果
             let spin = Quat::from_rotation_x(time_since_hit * 3.0);
@@ -320,11 +325,133 @@ pub fn pedestrian_hit_response_system(
         } else {
             // 移除 HitByVehicle 組件
             commands.entity(entity).remove::<HitByVehicle>();
-            // 確保在地面上
-            if transform.translation.y < 0.85 {
-                transform.translation.y = 0.85;
-            }
             transform.rotation = Quat::IDENTITY;
+        }
+    }
+}
+
+#[cfg(test)]
+mod hit_height_tests {
+    use std::time::Duration;
+
+    use super::super::lifecycle::STANDING_CENTER_Y;
+    use super::*;
+
+    #[test]
+    fn a_pedestrian_hit_by_a_car_never_goes_below_the_ground() {
+        // 被撞飛的一秒內先上升再落下：落下時停在站立的高度，不鑽到地面下；結束後回到站立的高度。
+        // 撞擊方向朝下（車從比較高的地方撞過來）時，上升的那段也不能被推到地面下
+        for direction in [Vec3::X, Vec3::new(1.0, -1.0, 0.0).normalize()] {
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            let ped = world
+                .spawn((
+                    Pedestrian,
+                    Transform::from_xyz(0.0, STANDING_CENTER_Y, 0.0),
+                    HitByVehicle {
+                        impact_direction: direction,
+                        impact_force: 50.0,
+                        hit_time: 0.0,
+                    },
+                ))
+                .id();
+            let mut schedule = Schedule::default();
+            schedule.add_systems(pedestrian_hit_response_system);
+            let mut lowest = f32::INFINITY;
+            for _ in 0..80 {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+                schedule.run(&mut world);
+                lowest = lowest.min(world.get::<Transform>(ped).unwrap().translation.y);
+            }
+            assert!(
+                lowest > STANDING_CENTER_Y - 0.03,
+                "撞擊方向 {direction}：最低掉到 {lowest}（站立高度 {STANDING_CENTER_Y}）"
+            );
+            let end = world.get::<Transform>(ped).unwrap().translation.y;
+            assert!(
+                (end - STANDING_CENTER_Y).abs() < 0.03,
+                "撞擊方向 {direction}：結束時在 {end}"
+            );
+            assert!(world.get::<HitByVehicle>(ped).is_none());
+        }
+    }
+
+    #[test]
+    fn walking_systems_leave_a_pedestrian_alone_while_it_flies_from_a_hit() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy_rapier3d::prelude::KinematicCharacterController;
+
+        use crate::ai::{AiMovement, PatrolPath};
+        use crate::pedestrian::{
+            AStarPath, DailyBehavior, PanicState, PedState, PedestrianConfig, PedestrianState,
+            WalkingAnimation,
+        };
+        // 被撞飛的那一秒由撞飛系統擺位置；走路、A* 路徑、恐慌逃跑三個移動系統都不發位移。
+        // 不然角色控制器會用飛行中斜著的膠囊去推它，落地轉正時插進地面
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.init_resource::<PedestrianConfig>();
+        world.insert_resource(crate::world::ximending_layout());
+        let flying = || {
+            (
+                Pedestrian,
+                PedestrianState {
+                    state: PedState::Fleeing,
+                    last_threat_pos: Some(Vec3::new(-5.0, 0.0, 0.0)),
+                    flee_timer: 10.0,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, STANDING_CENTER_Y, 0.0),
+                KinematicCharacterController::default(),
+                HitByVehicle {
+                    impact_direction: Vec3::X,
+                    impact_force: 250.0,
+                    hit_time: 0.0,
+                },
+            )
+        };
+        // 走路系統管的：有巡邏路線、沒有 A* 路徑
+        let walker = world
+            .spawn((
+                flying(),
+                PatrolPath::new(vec![Vec3::X * 20.0]),
+                AiMovement::default(),
+            ))
+            .id();
+        // A* 路徑與恐慌逃跑系統管的
+        let mut panic = PanicState::default();
+        panic.trigger_panic(1.0, Vec3::new(-5.0, 0.0, 0.0));
+        let runner = world
+            .spawn((
+                flying(),
+                AStarPath::new(Vec3::X * 20.0),
+                DailyBehavior::default(),
+                panic,
+                WalkingAnimation::default(),
+            ))
+            .id();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+        world
+            .run_system_once(super::super::lifecycle::pedestrian_movement_system)
+            .unwrap();
+        world
+            .run_system_once(super::super::pathfinding_grid::astar_movement_system)
+            .unwrap();
+        world
+            .run_system_once(super::super::panic_propagation::panic_flee_direction_system)
+            .unwrap();
+        for ped in [walker, runner] {
+            assert_eq!(
+                world
+                    .get::<KinematicCharacterController>(ped)
+                    .unwrap()
+                    .translation,
+                None
+            );
         }
     }
 }

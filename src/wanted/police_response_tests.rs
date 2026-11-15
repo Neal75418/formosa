@@ -252,3 +252,251 @@ fn a_standing_officer_is_knocked_back() {
         - start.x;
     assert!(pushed > 1.0, "只被推開 {pushed} m");
 }
+
+/// 和遊戲一樣每幀 1/60 秒的物理世界：平地（頂面在路面高度）、站在原點的玩家、
+/// 用真正的生成函式生出的四個警察。回傳 (App, 玩家, 警察們)
+fn officers_on_flat_ground() -> (App, Entity, Vec<Entity>) {
+    use bevy::time::TimeUpdateStrategy;
+    use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin, RigidBody};
+    use std::time::Duration;
+
+    use super::systems::{setup_police_visuals, spawn_police_officer};
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        TransformPlugin,
+        RapierPhysicsPlugin::<NoUserData>::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .init_resource::<PoliceConfig>()
+    .insert_resource(WantedLevel {
+        stars: 2,
+        ..default()
+    })
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+        1.0 / 60.0,
+    )))
+    .add_systems(Startup, setup_police_visuals);
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
+        RigidBody::Fixed,
+        Collider::cuboid(200.0, 0.5, 200.0),
+    ));
+    let player = app
+        .world_mut()
+        .spawn((
+            crate::player::Player::default(),
+            Transform::from_xyz(0.0, crate::world::PLAYER_RESPAWN_Y, 0.0),
+        ))
+        .id();
+    app.update();
+    app.world_mut()
+        .run_system_once(|mut commands: Commands, visuals: Res<PoliceVisuals>| {
+            for spot in [
+                Vec3::new(20.0, 0.0, 0.0),
+                Vec3::new(-15.0, 0.0, 10.0),
+                Vec3::new(5.0, 0.0, -25.0),
+                Vec3::new(-25.0, 0.0, -20.0),
+            ] {
+                spawn_police_officer(&mut commands, spot, &visuals, 2);
+            }
+        })
+        .expect("跑得起來");
+    app.update();
+    let officers: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, With<PoliceOfficer>>()
+        .iter(app.world())
+        .collect();
+    assert_eq!(officers.len(), 4);
+    (app, player, officers)
+}
+
+/// root 底下各部位 mesh 頂點裡，世界座標最低的高度
+fn lowest_visible_point(world: &World, root: Entity) -> f32 {
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut lowest = f32::INFINITY;
+    for child in world.get::<Children>(root).expect("有外觀").iter() {
+        let (Some(mesh), Some(global)) = (
+            world.get::<Mesh3d>(child),
+            world.get::<GlobalTransform>(child),
+        ) else {
+            continue;
+        };
+        if let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        {
+            for p in positions {
+                lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
+            }
+        }
+    }
+    lowest
+}
+
+#[test]
+fn officers_keep_their_feet_on_the_ground_standing_and_chasing() {
+    // 每幀跑一次警察 AI：生成的警察先站著兩秒，再追著來回跑的玩家一分鐘。
+    // 每個警察看得到的最低點（腿底）一直貼著路面（±3 cm），不陷下去也不浮著
+    let (mut app, player, officers) = officers_on_flat_ground();
+    let ground = crate::world::ROAD_Y;
+    let starts: Vec<Vec3> = officers
+        .iter()
+        .map(|o| app.world().get::<Transform>(*o).unwrap().translation)
+        .collect();
+    let (mut lowest, mut highest) = (f32::INFINITY, f32::NEG_INFINITY);
+    for frame in 0..(60 * 62) {
+        // 前兩秒站著；之後追著玩家（玩家沿 X 軸來回跑）
+        if frame >= 120 {
+            #[allow(clippy::cast_precision_loss)]
+            let t = (frame - 120) as f32 / 60.0;
+            app.world_mut()
+                .get_mut::<Transform>(player)
+                .unwrap()
+                .translation
+                .x = 20.0 * (t * 0.2).sin();
+            for officer in &officers {
+                let mut police = app.world_mut().get_mut::<PoliceOfficer>(*officer).unwrap();
+                if frame == 120 {
+                    police.state = PoliceState::Pursuing;
+                }
+                police.can_see_player = true;
+            }
+        }
+        app.world_mut()
+            .run_system_once(police_ai_system)
+            .expect("跑得起來");
+        app.update();
+        for officer in &officers {
+            let feet = lowest_visible_point(app.world(), *officer);
+            lowest = lowest.min(feet);
+            highest = highest.max(feet);
+        }
+    }
+    let moved = officers
+        .iter()
+        .zip(&starts)
+        .map(|(o, start)| {
+            let pos = app.world().get::<Transform>(*o).unwrap().translation;
+            pos.with_y(0.0).distance(start.with_y(0.0))
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(moved > 5.0, "警察最多只移動了 {moved} m");
+    assert!(
+        lowest > ground - 0.03 && highest < ground + 0.03,
+        "腿底最低 {lowest}、最高 {highest}（地面 {ground}）"
+    );
+}
+
+#[test]
+fn an_officer_above_the_ground_falls_onto_it() {
+    // 站著不動的警察，腳下是空的時會往下掉，一秒內落到路面上
+    let (mut app, _, officers) = officers_on_flat_ground();
+    for officer in &officers {
+        app.world_mut()
+            .get_mut::<Transform>(*officer)
+            .unwrap()
+            .translation
+            .y += 0.5;
+    }
+    for _ in 0..60 {
+        app.world_mut()
+            .run_system_once(police_ai_system)
+            .expect("跑得起來");
+        app.update();
+    }
+    let ground = crate::world::ROAD_Y;
+    for officer in &officers {
+        let feet = lowest_visible_point(app.world(), *officer);
+        assert!((feet - ground).abs() < 0.03, "腿底在 {feet}");
+    }
+}
+
+/// 平地上兩面牆形成內角（牆 B 的正面比牆 A 凸出 step_out）；警察從 start 往牆後 40 m 的玩家追 15 秒，
+/// 回傳腿底（看得到的最低點）最低的高度
+fn officer_chasing_into_a_corner(step_out: f32, start: Vec3) -> f32 {
+    use bevy::time::TimeUpdateStrategy;
+    use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin, RigidBody};
+    use std::time::Duration;
+
+    use super::systems::{setup_police_visuals, spawn_police_officer};
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        TransformPlugin,
+        RapierPhysicsPlugin::<NoUserData>::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .init_resource::<PoliceConfig>()
+    .insert_resource(WantedLevel {
+        stars: 2,
+        ..default()
+    })
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+        1.0 / 60.0,
+    )))
+    .add_systems(Startup, setup_police_visuals);
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
+        RigidBody::Fixed,
+        Collider::cuboid(200.0, 0.5, 200.0),
+    ));
+    app.world_mut().spawn((
+        Transform::from_xyz(7.5, 2.0, -3.0),
+        Collider::cuboid(7.5, 2.0, 3.0),
+    ));
+    let half_b = f32::midpoint(12.0, step_out);
+    app.world_mut().spawn((
+        Transform::from_xyz(12.0 - half_b, 2.0, 5.15),
+        Collider::cuboid(half_b, 2.0, 5.15),
+    ));
+    let dir = Vec3::new(0.083_121_985, 0.0, 0.001_097_181).normalize();
+    let target = start + dir * 40.0;
+    app.world_mut().spawn((
+        crate::player::Player::default(),
+        Transform::from_xyz(target.x, crate::world::PLAYER_RESPAWN_Y, target.z),
+    ));
+    app.update();
+    app.world_mut()
+        .run_system_once(move |mut commands: Commands, visuals: Res<PoliceVisuals>| {
+            spawn_police_officer(&mut commands, start.with_y(0.0), &visuals, 2);
+        })
+        .expect("跑得起來");
+    app.update();
+    let officer = app
+        .world_mut()
+        .query_filtered::<Entity, With<PoliceOfficer>>()
+        .single(app.world())
+        .expect("有警察");
+    let mut lowest = f32::INFINITY;
+    for _ in 0..900 {
+        {
+            let mut police = app.world_mut().get_mut::<PoliceOfficer>(officer).unwrap();
+            police.state = PoliceState::Pursuing;
+            police.can_see_player = true;
+        }
+        app.world_mut()
+            .run_system_once(police_ai_system)
+            .expect("跑得起來");
+        app.update();
+        lowest = lowest.min(lowest_visible_point(app.world(), officer));
+    }
+    lowest
+}
+
+#[test]
+fn an_officer_chasing_into_a_corner_keeps_its_feet_on_the_ground() {
+    // 追人時撞進兩棟建築的內角（一面牆比另一面凸出 50 cm）：角色控制器的「貼地吸附」
+    // 會在某一幀把警察往下拉進地面
+    let ground = crate::world::ROAD_Y;
+    let lowest = officer_chasing_into_a_corner(0.5, Vec3::new(-0.6, 0.0, -0.4));
+    assert!(lowest > ground - 0.03, "腿底最低 {lowest}（地面 {ground}）");
+}

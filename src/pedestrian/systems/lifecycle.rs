@@ -49,6 +49,25 @@ const WAYPOINT_Y: f32 = crate::world::ROAD_Y;
 const FEET_BELOW_CENTER: f32 = 0.75;
 /// 行人碰撞體的半徑
 const BODY_RADIUS: f32 = 0.25;
+/// 生成時腳底離地多高：要比角色控制器的間隙（1 cm）大，生成後落到地面上。
+/// 一開始就貼著地面的話，控制器擋不住往下的位移
+const SPAWN_CLEARANCE: f32 = 0.02;
+
+/// 行人站在路面上時身體中心的高度（含生成時留的間隙）
+pub(super) const STANDING_CENTER_Y: f32 =
+    crate::world::ROAD_Y + FEET_BELOW_CENTER + SPAWN_CLEARANCE;
+
+/// 行人這一幀往下的位移：踩在地上時不往下推，沒踩到才掉
+pub(super) fn fall_step(
+    landed: Option<&bevy_rapier3d::prelude::KinematicCharacterControllerOutput>,
+    dt: f32,
+) -> Vec3 {
+    if landed.is_some_and(|output| output.grounded) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(0.0, -9.8 * dt, 0.0)
+    }
+}
 
 /// 行人路徑：每段路的兩側各一條（往返），由路網推算
 pub(crate) fn pedestrian_paths(layout: &MapLayout) -> PedestrianPaths {
@@ -191,7 +210,7 @@ fn spawn_pedestrian(
     commands
         .spawn((
             // 根實體 Transform 組件
-            Transform::from_translation(position + Vec3::Y * FEET_BELOW_CENTER)
+            Transform::from_translation(position + Vec3::Y * (FEET_BELOW_CENTER + SPAWN_CLEARANCE))
                 .with_rotation(rotation),
             GlobalTransform::default(),
             Visibility::default(),
@@ -239,6 +258,8 @@ fn spawn_pedestrian(
             PEDESTRIAN_COLLISION_GROUPS,
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(0.01),
+                // 地圖是平的，不需要往下吸附；推著建築的內角跑時，吸附會在某一幀把行人拉進地面
+                snap_to_ground: None,
                 ..default()
             },
         ))
@@ -369,17 +390,26 @@ pub fn pedestrian_movement_system(
             &mut PatrolPath,
             &mut AiMovement,
             &mut KinematicCharacterController,
+            Option<&bevy_rapier3d::prelude::KinematicCharacterControllerOutput>,
             Option<&DailyBehavior>,
         ),
-        Without<AStarPath>,
+        (Without<AStarPath>, Without<crate::pedestrian::HitByVehicle>),
     >,
     layout: Res<MapLayout>,
 ) {
     let dt = time.delta_secs();
     let flee = layout.flee_area();
 
-    for (_ped, state, mut transform, mut patrol, movement, mut controller, daily_behavior) in
-        &mut ped_query
+    for (
+        _ped,
+        state,
+        mut transform,
+        mut patrol,
+        movement,
+        mut controller,
+        landed,
+        daily_behavior,
+    ) in &mut ped_query
     {
         let mut speed = get_pedestrian_speed(state.state, &config);
 
@@ -410,9 +440,9 @@ pub fn pedestrian_movement_system(
         let target_rotation = Quat::from_rotation_y((-flat_direction.x).atan2(-flat_direction.z));
         transform.rotation = transform.rotation.slerp(target_rotation, dt * 5.0);
 
-        // 移動（加重力）
+        // 移動（沒踩到地才往下掉）
         let velocity = flat_direction * speed;
-        controller.translation = Some(velocity * dt + Vec3::new(0.0, -9.8 * dt, 0.0));
+        controller.translation = Some(velocity * dt + fall_step(landed, dt));
 
         // 檢查是否到達目標
         let flat_dist_sq =
@@ -508,255 +538,5 @@ pub(crate) fn outward_fleers(flee: Rect, offset: f32) -> Vec<(Vec3, Vec3)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 只跑行人消失系統：玩家站在 player，回傳每個行人跑完一次後還在不在
-    fn despawn_survivors(player: Vec3, peds: &[Vec3]) -> Vec<bool> {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        crate::world::install_map(&mut app);
-        app.init_resource::<PedestrianConfig>()
-            .add_systems(Update, pedestrian_despawn_system);
-        app.world_mut()
-            .spawn((Player::default(), Transform::from_translation(player)));
-        let ids: Vec<Entity> = peds
-            .iter()
-            .map(|p| {
-                app.world_mut()
-                    .spawn((
-                        Pedestrian,
-                        PedestrianState::default(),
-                        Transform::from_translation(*p),
-                    ))
-                    .id()
-            })
-            .collect();
-        app.update();
-        ids.iter()
-            .map(|e| app.world().get_entity(*e).is_ok())
-            .collect()
-    }
-
-    #[test]
-    fn spawn_candidates_are_the_waypoints_at_a_middle_distance() {
-        // 玩家在原點；路徑點離玩家 10、15、20、40、41 m：太近（≤ 15）和太遠（> 40）的不要
-        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
-        let paths = PedestrianPaths {
-            sidewalk_paths: vec![
-                SidewalkPath::new("近", vec![at(10.0), at(15.0), at(20.0)], true),
-                SidewalkPath::new("遠", vec![at(-40.0), at(-41.0)], true),
-            ],
-        };
-        assert_eq!(
-            spawn_candidates(&paths, Vec3::ZERO, MIN_SPAWN_DISTANCE_SQ, 40.0 * 40.0),
-            [(0, 2), (1, 0)]
-        );
-    }
-
-    #[test]
-    fn pedestrian_paths_cover_both_sides_of_every_segment() {
-        let layout = crate::world::ximending_layout();
-        let paths = pedestrian_paths(&layout);
-        assert_eq!(paths.sidewalk_paths.len(), layout.segments.len() * 2);
-        for path in &paths.sidewalk_paths {
-            assert!(path.ping_pong && path.waypoints.len() >= 2);
-            assert!(path.waypoints.iter().all(|p| p.y == WAYPOINT_Y));
-        }
-    }
-
-    #[test]
-    fn pedestrians_can_spawn_near_the_player_anywhere_on_the_map() {
-        // 路徑點要涵蓋整張地圖：站在任何一個號誌路口或出生點，附近都挑得到生成點
-        let layout = crate::world::ximending_layout();
-        let paths = pedestrian_paths(&layout);
-        let radius = PedestrianConfig::default().spawn_radius;
-        let spawn = Vec3::new(layout.spawn.x, 0.7, layout.spawn.y);
-        let places = layout
-            .signals
-            .iter()
-            .map(|junction| junction.center + Vec3::Y * 0.7)
-            .chain([spawn]);
-        for player in places {
-            let candidates =
-                spawn_candidates(&paths, player, MIN_SPAWN_DISTANCE_SQ, radius * radius);
-            assert!(!candidates.is_empty(), "{player} 附近挑不到生成點");
-        }
-    }
-
-    #[test]
-    fn pedestrians_beyond_map_bounds_are_removed() {
-        // 越界線是地圖邊界：界線內 0.5 m 留下、界線外 0.5 m 移除；玩家站在界線上，兩個行人都在 60 m 的消失半徑內
-        let b = crate::world::ximending_layout().bounds;
-        // 四邊各一例：(界線上的點, 往界內的方向)
-        let edges = [
-            (Vec3::new(b.min_x, 0.0, 0.0), Vec3::X),
-            (Vec3::new(b.max_x, 0.0, 0.0), Vec3::NEG_X),
-            (Vec3::new(0.0, 0.0, b.min_z), Vec3::Z),
-            (Vec3::new(0.0, 0.0, b.max_z), Vec3::NEG_Z),
-        ];
-        for (edge, inward) in edges {
-            assert_eq!(
-                despawn_survivors(edge, &[edge + inward * 0.5, edge - inward * 0.5]),
-                [true, false],
-                "{edge}"
-            );
-        }
-    }
-
-    fn fleeing_from(threat: Vec3) -> PedestrianState {
-        PedestrianState {
-            state: PedState::Fleeing,
-            last_threat_pos: Some(threat),
-            ..default()
-        }
-    }
-
-    #[test]
-    fn flee_target_stays_5m_inside_map_bounds() {
-        // 背對威脅逃 20 m 的目標，超出範圍時被夾回；沒超出範圍的照原值
-        let patrol = PatrolPath::new(Vec::new());
-        let layout = crate::world::ximending_layout();
-        let flee = layout.flee_area();
-        let b = &layout.bounds;
-        assert_eq!(
-            (flee.min.x, flee.max.x, flee.min.y, flee.max.y),
-            (b.min_x + 5.0, b.max_x - 5.0, b.min_z + 5.0, b.max_z - 5.0)
-        );
-        let target = |pos: Vec3, threat: Vec3| {
-            get_movement_target(&fleeing_from(threat), pos, &patrol, flee).expect("逃跑一定有目標")
-        };
-        // 四邊各一個離邊線 1 m、往外逃的行人：目標剛好夾在邊線上
-        let fleers = outward_fleers(flee, -1.0);
-        assert_eq!(target(fleers[0].0, fleers[0].1).x, flee.max.x);
-        assert_eq!(target(fleers[1].0, fleers[1].1).x, flee.min.x);
-        assert_eq!(target(fleers[2].0, fleers[2].1).z, flee.max.y);
-        assert_eq!(target(fleers[3].0, fleers[3].1).z, flee.min.y);
-        assert_eq!(
-            target(Vec3::new(50.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0)).x,
-            70.0
-        );
-    }
-
-    /// 沒有 A* 路徑的逃跑行人（位置, 威脅位置）跑兩次 update（第一次的 dt 是 0），回傳控制器這一幀的水平位移
-    fn patrol_flee_steps(peds: &[(Vec3, Vec3)]) -> Vec<Vec3> {
-        use bevy::time::TimeUpdateStrategy;
-        use std::time::Duration;
-
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        crate::world::install_map(&mut app);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
-            1.0 / 60.0,
-        )))
-        .init_resource::<PedestrianConfig>()
-        .add_systems(Update, pedestrian_movement_system);
-        let ids: Vec<Entity> = peds
-            .iter()
-            .map(|&(pos, threat)| {
-                app.world_mut()
-                    .spawn((
-                        Pedestrian,
-                        fleeing_from(threat),
-                        Transform::from_translation(pos),
-                        PatrolPath::new(Vec::new()),
-                        AiMovement::default(),
-                        KinematicCharacterController::default(),
-                    ))
-                    .id()
-            })
-            .collect();
-        app.update();
-        app.update();
-        ids.iter()
-            .map(|e| {
-                let t = app
-                    .world()
-                    .get::<KinematicCharacterController>(*e)
-                    .and_then(|c| c.translation)
-                    .unwrap_or(Vec3::ZERO);
-                Vec3::new(t.x, 0.0, t.z)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn patrol_flee_direction_clamped_5m_inside_map_bounds() {
-        // 移動系統把逃跑範圍傳給 get_movement_target：每邊兩個往外逃的行人，界外 0.5 m 的被夾回、方向反轉，界內 0.5 m 的照樣往外
-        let flee = crate::world::ximending_layout().flee_area();
-        let s = patrol_flee_steps(&outward_fleers(flee, 0.5));
-        assert!(s[0].x < 0.0 && s[4].x > 0.0, "東：{s:?}");
-        assert!(s[1].x > 0.0 && s[5].x < 0.0, "西：{s:?}");
-        assert!(s[2].z < 0.0 && s[6].z > 0.0, "南：{s:?}");
-        assert!(s[3].z > 0.0 && s[7].z < 0.0, "北：{s:?}");
-    }
-
-    #[test]
-    fn a_pedestrian_spawns_with_feet_and_collider_on_the_ground() {
-        use bevy::ecs::system::RunSystemOnce;
-        // 行人生成在路徑點上：碰撞體的底和看得到的腳底都要貼著路面，不浮著也不陷進去
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin))
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>();
-        let point = Vec3::new(3.0, WAYPOINT_Y, 4.0);
-        app.world_mut()
-            .run_system_once(
-                move |mut commands: Commands,
-                      mut meshes: ResMut<Assets<Mesh>>,
-                      mut materials: ResMut<Assets<StandardMaterial>>| {
-                    let visuals = PedestrianVisuals::new(&mut meshes, &mut materials);
-                    spawn_pedestrian(
-                        &mut commands,
-                        point,
-                        vec![point, point + Vec3::X * 10.0],
-                        0,
-                        false,
-                        &PedestrianConfig::default(),
-                        &visuals,
-                    );
-                },
-            )
-            .unwrap();
-        app.update();
-        let world = app.world_mut();
-        let (root, bottom) = world
-            .query::<(Entity, &Transform, &Collider)>()
-            .iter(world)
-            .map(|(entity, transform, collider)| {
-                (
-                    entity,
-                    transform.translation.y + collider.raw.compute_local_aabb().mins.y,
-                )
-            })
-            .next()
-            .expect("有行人");
-        // 腳底：行人身上所有 mesh 的最低點
-        let meshes = world.resource::<Assets<Mesh>>();
-        let mut lowest = f32::INFINITY;
-        let mut stack = vec![root];
-        while let Some(entity) = stack.pop() {
-            if let Some(children) = world.get::<Children>(entity) {
-                stack.extend(children.iter());
-            }
-            let (Some(mesh), Some(global)) = (
-                world.get::<Mesh3d>(entity),
-                world.get::<GlobalTransform>(entity),
-            ) else {
-                continue;
-            };
-            if let Some(positions) = meshes
-                .get(&mesh.0)
-                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
-                .and_then(bevy::mesh::VertexAttributeValues::as_float3)
-            {
-                for p in positions {
-                    lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
-                }
-            }
-        }
-        let ground = crate::world::ROAD_Y;
-        assert!((bottom - ground).abs() < 0.03, "碰撞體底在 {bottom}");
-        assert!((lowest - ground).abs() < 0.03, "腳底在 {lowest}");
-    }
-}
+#[path = "lifecycle_tests.rs"]
+mod tests;

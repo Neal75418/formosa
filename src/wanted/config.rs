@@ -98,17 +98,23 @@ pub const MILITARY_ATTACK_COOLDOWN: f32 = 1.0;
 /// 軍人基礎命中率
 pub const MILITARY_HIT_CHANCE: f32 = 0.35;
 
-/// 警察膠囊碰撞器半高
-pub const OFFICER_CAPSULE_HALF_HEIGHT: f32 = 0.4;
+/// 警察膠囊碰撞器半高（不含半徑）：碰撞器的底比腿底高一個「角色控制器偏移」。
+/// 控制器會讓碰撞器停在離地一個偏移的高度，這樣腿底剛好在地面上
+pub const OFFICER_CAPSULE_HALF_HEIGHT: f32 =
+    OFFICER_LEGS_BELOW_CENTER - OFFICER_CONTROLLER_OFFSET - OFFICER_CAPSULE_RADIUS;
 
 /// 警察膠囊碰撞器半徑
 pub const OFFICER_CAPSULE_RADIUS: f32 = 0.25;
 
-/// 角色控制器偏移
-pub const OFFICER_CONTROLLER_OFFSET: f32 = 0.1;
+/// 角色控制器的間隙：碰撞器和地面、牆之間保留的距離。碰撞器的半高是照「停在離地剛好一個間隙」推出來的；
+/// 間隙大（例如 0.1）時落地常停在間隙裡面，腿底會低於地面
+pub const OFFICER_CONTROLLER_OFFSET: f32 = 0.01;
 
-/// 生成高度偏移
-pub const OFFICER_SPAWN_HEIGHT: f32 = 0.9;
+/// 警察的腿底在身體中心下方多遠（腿長 0.45、腿的中心在 −0.5）
+pub const OFFICER_LEGS_BELOW_CENTER: f32 = 0.725;
+
+/// 生成時身體中心的高度：腿底在路面上方 2 cm
+pub const OFFICER_SPAWN_HEIGHT: f32 = crate::world::ROAD_Y + OFFICER_LEGS_BELOW_CENTER + 0.02;
 
 // ============================================================================
 // 戰鬥

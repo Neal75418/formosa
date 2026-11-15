@@ -136,15 +136,16 @@ pub fn astar_movement_system(
             &mut Transform,
             &mut AStarPath,
             &mut KinematicCharacterController,
+            Option<&bevy_rapier3d::prelude::KinematicCharacterControllerOutput>,
         ),
-        With<Pedestrian>,
+        (With<Pedestrian>, Without<crate::pedestrian::HitByVehicle>),
     >,
     layout: Res<MapLayout>,
 ) {
     let dt = time.delta_secs();
     let flee = layout.flee_area();
 
-    for (state, behavior, mut transform, mut path, mut controller) in &mut ped_query {
+    for (state, behavior, mut transform, mut path, mut controller, landed) in &mut ped_query {
         // 逃跑時不使用 A* 路徑，改用逃離方向
         // （恐慌逃跑由 panic_flee_direction_system 處理，此處處理非恐慌逃跑如目擊犯罪）
         if state.state == PedState::Fleeing {
@@ -164,7 +165,8 @@ pub fn astar_movement_system(
                     let target_rot = Quat::from_rotation_y((-flat_dir.x).atan2(-flat_dir.z));
                     transform.rotation = transform.rotation.slerp(target_rot, dt * 5.0);
                     let velocity = flat_dir * config.flee_speed;
-                    controller.translation = Some(velocity * dt + Vec3::new(0.0, -9.8 * dt, 0.0));
+                    controller.translation =
+                        Some(velocity * dt + super::lifecycle::fall_step(landed, dt));
                 }
             }
             continue;
@@ -197,7 +199,7 @@ pub fn astar_movement_system(
         // 移動
         let speed = config.walk_speed * speed_mult;
         let velocity = flat_direction * speed;
-        controller.translation = Some(velocity * dt + Vec3::new(0.0, -9.8 * dt, 0.0));
+        controller.translation = Some(velocity * dt + super::lifecycle::fall_step(landed, dt));
 
         // 檢查是否到達當前路徑點
         let flat_dist = Vec3::new(target.x - current_pos.x, 0.0, target.z - current_pos.z).length();

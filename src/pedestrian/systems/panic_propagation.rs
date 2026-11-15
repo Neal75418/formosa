@@ -260,8 +260,9 @@ pub fn panic_flee_direction_system(
             &PanicState,
             &mut WalkingAnimation,
             &mut KinematicCharacterController,
+            Option<&bevy_rapier3d::prelude::KinematicCharacterControllerOutput>,
         ),
-        With<Pedestrian>,
+        (With<Pedestrian>, Without<crate::pedestrian::HitByVehicle>),
     >,
 ) {
     use panic_constants::{
@@ -274,7 +275,8 @@ pub fn panic_flee_direction_system(
     // 初始化持久化 RNG（只在第一次調用時創建）
     let rng = rng.get_or_insert_with(|| rand::rngs::StdRng::from_rng(&mut rand::rng()));
 
-    for (mut transform, ped_state, panic_state, mut anim, mut controller) in &mut ped_query {
+    for (mut transform, ped_state, panic_state, mut anim, mut controller, landed) in &mut ped_query
+    {
         // 只處理因恐慌而逃跑的行人
         if ped_state.state != PedState::Fleeing || !panic_state.is_panicked() {
             continue;
@@ -292,7 +294,7 @@ pub fn panic_flee_direction_system(
 
             // 透過角色控制器移動（加入重力保持地面接觸）
             let movement = jittered_dir * speed * dt;
-            controller.translation = Some(movement + Vec3::new(0.0, -9.8 * dt, 0.0));
+            controller.translation = Some(movement + super::lifecycle::fall_step(landed, dt));
 
             // 更新朝向（使用標準 Bevy 坐標系統慣例）
             if jittered_dir.length_squared() > 0.01 {

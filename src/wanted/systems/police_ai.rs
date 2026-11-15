@@ -16,12 +16,9 @@ use super::super::PlayerSurrenderState;
 // 輔助函數
 // ============================================================================
 
+/// 這一幀的水平位移（垂直方向由 [`police_ai_system`] 統一處理）
 fn calc_movement_velocity(direction: Vec3, speed: f32, dt: f32) -> Vec3 {
-    Vec3::new(
-        direction.x * speed * dt,
-        -9.81 * dt,
-        direction.z * speed * dt,
-    )
+    Vec3::new(direction.x * speed * dt, 0.0, direction.z * speed * dt)
 }
 
 fn calc_facing_rotation(direction: Vec3) -> Quat {
@@ -121,7 +118,7 @@ fn handle_pursuing_state(
         let step = if distance > ARREST_APPROACH_DISTANCE {
             calc_movement_velocity(direction, movement.walk_speed, dt)
         } else {
-            Vec3::new(0.0, -9.81 * dt, 0.0)
+            Vec3::ZERO
         };
         controller.translation = Some(step);
         transform.rotation = transform
@@ -201,7 +198,7 @@ fn handle_engaging_state(
     let strafe_speed = (elapsed_secs * 2.0).sin() * 0.3 * movement.walk_speed * dt;
     controller.translation = Some(Vec3::new(
         strafe_dir.x * strafe_speed,
-        -9.81 * dt,
+        0.0,
         strafe_dir.z * strafe_speed,
     ));
 }
@@ -225,6 +222,7 @@ pub fn police_ai_system(
         &mut PoliceOfficer,
         &AiMovement,
         &mut KinematicCharacterController,
+        Option<&KinematicCharacterControllerOutput>,
     )>,
     player_query: Query<
         (&Transform, Option<&PlayerSurrenderState>),
@@ -242,7 +240,7 @@ pub fn police_ai_system(
     let dt = time.delta_secs();
     let elapsed = time.elapsed_secs();
 
-    for (mut transform, mut officer, movement, mut controller) in &mut police_query {
+    for (mut transform, mut officer, movement, mut controller, landed) in &mut police_query {
         let police_pos = transform.translation;
         let to_player = player_pos - police_pos;
         let distance = to_player.length();
@@ -333,5 +331,23 @@ pub fn police_ai_system(
                 handle_returning_state(&mut officer, wanted.stars);
             }
         }
+
+        apply_fall(&mut controller, landed, dt);
     }
+}
+
+/// 垂直方向統一在這裡處理：踩在地上不往下推，沒踩到才往下掉（站著不動時也一樣）。
+/// 各狀態只決定水平的移動；踩在地上還往下推的話，角色控制器會讓警察慢慢陷進地面
+fn apply_fall(
+    controller: &mut KinematicCharacterController,
+    landed: Option<&KinematicCharacterControllerOutput>,
+    dt: f32,
+) {
+    let fall = if landed.is_some_and(|output| output.grounded) {
+        0.0
+    } else {
+        -9.81 * dt
+    };
+    let step = controller.translation.unwrap_or(Vec3::ZERO);
+    controller.translation = Some(step.with_y(fall));
 }

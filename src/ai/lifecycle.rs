@@ -135,7 +135,8 @@ fn spawn_enemy(
     let scale = match enemy_type {
         EnemyType::Gangster => 1.0,
         EnemyType::Thug | EnemyType::Military => 1.1, // 打手/軍人更壯
-        EnemyType::Boss => 1.05,                      // Boss 略高
+        // Boss 最高大：比例要跟著碰撞體（比 Gangster 大兩成），不然腳碰不到地
+        EnemyType::Boss => 1.2,
     };
 
     // 分批插入組件以避免 tuple 大小限制
@@ -671,9 +672,10 @@ mod standing_height_tests {
 
     #[test]
     fn enemies_spawn_with_their_collider_resting_on_the_ground() {
-        // 每種敵人生成時碰撞體的底都貼著地面：插在地面裡的話角色控制器不會把它推出來，腳就埋在路面下
+        // 每種敵人生成時碰撞體的底和鞋底都貼著地面：碰撞體插在地面裡的話角色控制器不會把它推出來，
+        // 模型比碰撞體短的話腳會懸空
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
+        app.add_plugins((MinimalPlugins, TransformPlugin))
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .add_systems(Startup, setup_enemy_visuals);
@@ -699,20 +701,47 @@ mod standing_height_tests {
                 })
                 .unwrap();
         }
+        app.update();
         let world = app.world_mut();
-        let bottoms: Vec<f32> = world
-            .query::<(&Transform, &Collider)>()
+        let roots: Vec<(Entity, f32)> = world
+            .query::<(Entity, &Transform, &Collider)>()
             .iter(world)
-            .map(|(transform, collider)| {
-                transform.translation.y + collider.raw.compute_local_aabb().mins.y
+            .map(|(entity, transform, collider)| {
+                (
+                    entity,
+                    transform.translation.y + collider.raw.compute_local_aabb().mins.y,
+                )
             })
             .collect();
-        assert_eq!(bottoms.len(), kinds.len());
-        for bottom in bottoms {
-            assert!(
-                (bottom - crate::world::ROAD_Y).abs() < 0.03,
-                "碰撞體底在 {bottom}"
-            );
+        assert_eq!(roots.len(), kinds.len());
+        let ground = crate::world::ROAD_Y;
+        let meshes = world.resource::<Assets<Mesh>>();
+        for (root, bottom) in roots {
+            assert!((bottom - ground).abs() < 0.03, "碰撞體底在 {bottom}");
+            // 模型看得到的最低點（鞋底）也要在地面上
+            let mut lowest = f32::INFINITY;
+            let mut stack = vec![root];
+            while let Some(entity) = stack.pop() {
+                if let Some(children) = world.get::<Children>(entity) {
+                    stack.extend(children.iter());
+                }
+                let (Some(mesh), Some(global)) = (
+                    world.get::<Mesh3d>(entity),
+                    world.get::<GlobalTransform>(entity),
+                ) else {
+                    continue;
+                };
+                if let Some(positions) = meshes
+                    .get(&mesh.0)
+                    .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                    .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+                {
+                    for p in positions {
+                        lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
+                    }
+                }
+            }
+            assert!((lowest - ground).abs() < 0.03, "腳底在 {lowest}");
         }
     }
 }

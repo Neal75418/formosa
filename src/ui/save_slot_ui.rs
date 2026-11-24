@@ -382,9 +382,8 @@ pub fn save_slot_refresh_system(
     save_slot_state.needs_refresh = false;
 
     // 掃描 10 個存檔槽
-    for slot in 0..10 {
-        let path = save_manager.get_save_path(slot);
-        save_slot_state.slot_cache[slot] = scan_save_file(&path);
+    for (slot, entry) in save_slot_state.slot_cache.iter_mut().enumerate().take(10) {
+        *entry = scan_save_file(&save_manager.get_save_path(slot));
     }
 
     // 更新 UI 文字

@@ -184,28 +184,24 @@ impl StoryMissionManager {
                 mission.map_or_else(|| format!("任務 {mission_id:?}"), |m| m.title.clone());
 
             // 從任務定義獲取解鎖物品（轉為顯示用字串）
-            let unlocked_items: Vec<String> = mission
-                .map(|m| {
-                    let weapons: Vec<String> = m
-                        .rewards
-                        .unlock_weapons
-                        .iter()
-                        .map(|w| w.save_key().to_string())
-                        .collect();
-                    let vehicles: Vec<String> = m
-                        .rewards
-                        .unlock_vehicles
-                        .iter()
-                        .map(|v| v.save_key().to_string())
-                        .collect();
-                    weapons.into_iter().chain(vehicles).collect()
-                })
-                .unwrap_or_default();
+            let unlocked_items: Vec<String> = mission.map_or_default(|m| {
+                let weapons: Vec<String> = m
+                    .rewards
+                    .unlock_weapons
+                    .iter()
+                    .map(|w| w.save_key().to_string())
+                    .collect();
+                let vehicles: Vec<String> = m
+                    .rewards
+                    .unlock_vehicles
+                    .iter()
+                    .map(|v| v.save_key().to_string())
+                    .collect();
+                weapons.into_iter().chain(vehicles).collect()
+            });
 
             // 從任務定義獲取解鎖任務
-            let unlocked_missions = mission
-                .map(|m| m.rewards.unlock_missions.clone())
-                .unwrap_or_default();
+            let unlocked_missions = mission.map_or_default(|m| m.rewards.unlock_missions.clone());
 
             // 儲存完成結果供 UI 顯示
             self.last_completion_result = Some(MissionCompletionResult {
@@ -662,8 +658,7 @@ impl StoryMissionDatabase {
     pub fn get_chapter_missions(&self, chapter: u32) -> Vec<&StoryMission> {
         self.chapters
             .get(&chapter)
-            .map(|ids| ids.iter().filter_map(|id| self.missions.get(id)).collect())
-            .unwrap_or_default()
+            .map_or_default(|ids| ids.iter().filter_map(|id| self.missions.get(id)).collect())
     }
 
     /// 取得所有任務數量

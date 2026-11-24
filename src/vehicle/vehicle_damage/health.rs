@@ -461,9 +461,9 @@ impl DoorWindowState {
         if speed < HIGH_SPEED_DOOR_THRESHOLD {
             return;
         }
-        for i in 0..4 {
-            if self.doors[i].is_open_or_opening() {
-                self.doors[i] = DoorState::Broken;
+        for door in &mut self.doors {
+            if door.is_open_or_opening() {
+                *door = DoorState::Broken;
             }
         }
         self.update_drag_penalty();

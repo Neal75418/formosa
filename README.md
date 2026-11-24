@@ -52,7 +52,7 @@ repo 代號：`formosa`
 - 📁 262 個 `.rs` 檔案
 - 📝 90,781 行代碼
 - ✅ 單元測試全部通過（數量會變動，用 cargo test 查）
-- 🔍 0 clippy warnings（2026-10-04 用 Rust 1.99 實測）
+- 🔍 0 clippy warnings（2026-11-24 用 Rust 1.100 實測）
 
 ## 🏗️ 架構
 

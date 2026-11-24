@@ -39,9 +39,15 @@ jobs:
             libudev-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        # 版本與元件照 rust-toolchain.toml，和本機用同一個版本；
+        # 實際用到的 rustc 不是檔案指定的版本（例如檔案不見、被環境變數蓋掉）就讓 CI 失敗
+        run: |
+          rustup --version
+          rustup toolchain install --no-self-update
+          want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "${want}" || { echo "::error::讀不到 rust-toolchain.toml 的 channel（要寫成 channel = \"X.Y.Z\"）"; exit 1; }
+          rustc -V | grep -q "^rustc ${want} " || { echo "::error::rustc 不是 rust-toolchain.toml 指定的 ${want}：$(rustc -V)"; exit 1; }
+          cargo clippy -V
 
       - name: Cache
         uses: Swatinem/rust-cache@v2

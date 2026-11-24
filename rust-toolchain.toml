@@ -1,0 +1,7 @@
+# 本機與 CI 用同一個 Rust 版本：CI 的 clippy 開了 -D warnings，新版 clippy 常加新檢查，
+# 不鎖版本時新版一出 CI 就可能變紅。升級時改這裡的版本，修好新版 clippy 的警告再推。
+# channel 寫完整的 X.Y.Z：CI 會拿它比對 `rustc -V`
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt", "rust-src"]
+profile = "minimal"

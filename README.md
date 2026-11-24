@@ -120,7 +120,7 @@ graph TD
 
 ### 環境需求
 
-- Rust 1.75+
+- Rust：版本鎖在 `rust-toolchain.toml`（有裝 rustup 時，在專案裡跑 cargo 會自動下載；沒有自動下載就在專案目錄跑 `rustup toolchain install`）
 - 支援 Vulkan / Metal / DX12 的顯示卡
 
 ### 運行

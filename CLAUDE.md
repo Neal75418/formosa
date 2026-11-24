@@ -26,7 +26,7 @@ repo／Cargo 套件名（執行檔、行程名）是 `formosa`；遊戲顯示名
 | bevy_rapier3d    | 0.32         | 3D 物理引擎  |
 | serde/serde_json | 1.0          | 存檔系統     |
 
-**規模**：數字隨每次提交變動，需要時實測——檔案數 `find src -name '*.rs' | wc -l`、行數 `find src -name '*.rs' -exec cat {} + | wc -l`、測試數看 `cargo nextest run` 的 Summary；clippy 以 CI 同款 `cargo clippy --all-targets --all-features -- -D warnings` 實測為準（CI 用最新 stable，新版 Rust 可能新增 lint）
+**規模**：數字隨每次提交變動，需要時實測——檔案數 `find src -name '*.rs' | wc -l`、行數 `find src -name '*.rs' -exec cat {} + | wc -l`、測試數看 `cargo nextest run` 的 Summary；clippy 以 CI 同款 `cargo clippy --all-targets --all-features -- -D warnings` 實測為準（Rust 版本鎖在 `rust-toolchain.toml`：在 repo 裡直接跑 `cargo` 就是 CI 用的版本，不要加 `+stable` 或 `+版本`；升版時改該檔的 `channel`（寫完整 X.Y.Z，CI 會拿它比對 `rustc -V`），修好新版 clippy 的警告、跑完測試，並更新 README「0 clippy warnings」那行的日期與版本再推）
 
 ## 常用指令
 

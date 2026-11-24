@@ -17,7 +17,7 @@ pub const PAVING_LIFT: f32 = 0.03;
 /// 玩家站在地面上時身體中心的高度：碰撞體的底（中心下方 0.7 m）貼著地面。重生、下車時放回這個高度
 pub const PLAYER_RESPAWN_Y: f32 = ROAD_Y + 0.7;
 
-// 路面上各層比車行道高多少。由下往上：車道標線、斑馬線、人行道、徒步區鋪面，
+// 路面上各層比車行道高多少。由下往上：車道標線、斑馬線、積水、人行道、徒步區鋪面，
 // 上面那一層蓋住下面的；相鄰兩層的間距都大於 1 mm
 /// 車道標線與斑馬線的厚度
 pub const MARKING_THICKNESS: f32 = 0.006;
@@ -25,10 +25,15 @@ pub const MARKING_THICKNESS: f32 = 0.006;
 pub const LANE_LINE_TOP: f32 = 0.010;
 /// 斑馬線的頂面（蓋在車道標線上面、被人行道與鋪面蓋住）
 pub const ZEBRA_TOP: f32 = 0.018;
+/// 下雨時積水的厚度
+pub const PUDDLE_THICKNESS: f32 = 0.002;
+/// 積水頂面比它所在的路面高多少：車行道上的積水蓋過標線、斑馬線、胎痕，被人行道蓋住
+pub const PUDDLE_TOP: f32 = 0.023;
 // 各層由下往上的順序在編譯時就檢查
 const _: () = assert!(
     LANE_LINE_TOP + 0.001 < ZEBRA_TOP - MARKING_THICKNESS
-        && ZEBRA_TOP + 0.002 < SIDEWALK_LIFT
+        && ZEBRA_TOP + 0.001 < PUDDLE_TOP - PUDDLE_THICKNESS
+        && PUDDLE_TOP + 0.001 < SIDEWALK_LIFT
         && SIDEWALK_LIFT + 0.002 < PAVING_LIFT
 );
 /// 斑馬線條紋的中心比車行道高多少

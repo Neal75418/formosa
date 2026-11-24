@@ -271,7 +271,7 @@ pub fn spawn_rain_puddles(
     });
 
     // 水坑網格（扁平圓柱）
-    let puddle_mesh = meshes.add(Cylinder::new(1.0, 0.02));
+    let puddle_mesh = meshes.add(Cylinder::new(1.0, crate::world::PUDDLE_THICKNESS));
 
     // 生成水坑系統
     commands
@@ -459,6 +459,64 @@ mod tests {
         assert_eq!(
             app.world().get::<Transform>(rain).unwrap().translation,
             Vec3::new(-300.0, 3.0, -150.0)
+        );
+    }
+
+    #[test]
+    fn rain_puddles_on_the_road_sit_under_the_sidewalk_and_over_the_markings() {
+        // 下雨時生成的積水（量真的網格）：車行道上的頂面要高過斑馬線、低於人行道，人行道才蓋得住它；
+        // 徒步區鋪面上的要高過鋪面
+        use crate::world::{PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT, ZEBRA_TOP};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(WeatherState {
+                weather_type: WeatherType::Rainy,
+                ..default()
+            });
+        crate::world::install_map(&mut app);
+        app.world_mut().run_system_once(spawn_rain_puddles).unwrap();
+        app.update();
+        let world = app.world_mut();
+        let puddles: Vec<(Handle<Mesh>, GlobalTransform)> = world
+            .query_filtered::<(&Mesh3d, &GlobalTransform), With<RainPuddle>>()
+            .iter(world)
+            .map(|(mesh, global)| (mesh.0.clone(), *global))
+            .collect();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let (mut on_road, mut on_paving) = (0, 0);
+        for (mesh, global) in puddles {
+            let top = meshes
+                .get(&mesh)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+                .unwrap()
+                .iter()
+                .map(|p| global.transform_point(Vec3::from(*p)).y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if global.translation().y < ROAD_Y + PAVING_LIFT {
+                on_road += 1;
+                assert!(
+                    top > ROAD_Y + ZEBRA_TOP,
+                    "車行道上的積水頂面 {top} 被斑馬線蓋住"
+                );
+                assert!(
+                    top < ROAD_Y + SIDEWALK_LIFT - 0.001,
+                    "車行道上的積水頂面 {top} 蓋過人行道"
+                );
+            } else {
+                on_paving += 1;
+                assert!(
+                    top > ROAD_Y + PAVING_LIFT,
+                    "鋪面上的積水頂面 {top} 被鋪面蓋住"
+                );
+            }
+        }
+        assert!(
+            on_road > 0 && on_paving > 0,
+            "車行道 {on_road}、鋪面 {on_paving}"
         );
     }
 }

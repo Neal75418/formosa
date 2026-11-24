@@ -420,9 +420,22 @@ fn puddles_lie_on_the_road_surface_they_are_on() {
             RoadKind::Asphalt => ROAD_Y,
             RoadKind::Pedestrian => ROAD_Y + PAVING_LIFT,
         };
-        assert!(close(pos.y, surface + 0.02), "{pos}");
-        // 車行道的積水在車道上，不在兩側的人行道上（人行道比路面高，會蓋住積水）
+        assert!(
+            close(
+                pos.y,
+                surface + crate::world::PUDDLE_TOP - crate::world::PUDDLE_THICKNESS / 2.0
+            ),
+            "{pos}"
+        );
+        // 車行道的積水在車道上，不在兩側的人行道上；積水隨機放大、偏移後會伸到人行道底下，
+        // 頂面要比人行道低才會被蓋住，也要比斑馬線高才蓋得過它
         if here[0].kind == RoadKind::Asphalt {
+            let top = pos.y + crate::world::PUDDLE_THICKNESS / 2.0;
+            assert!(
+                top < ROAD_Y + crate::world::SIDEWALK_LIFT - 0.001
+                    && top > ROAD_Y + crate::world::ZEBRA_TOP,
+                "{pos} 的積水頂面在 {top}"
+            );
             let across = match here[0].axis {
                 RoadAxis::NorthSouth => pos.x,
                 RoadAxis::EastWest => pos.z,

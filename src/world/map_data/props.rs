@@ -8,7 +8,7 @@ use super::file::RoadKind;
 use super::geometry::{zebra_crossings, SIDEWALK_WIDTH};
 use super::layout::MapLayout;
 use super::placement::{curb_points, CurbPoint};
-use crate::world::constants::{PAVING_LIFT, ROAD_Y};
+use crate::world::constants::{PAVING_LIFT, PUDDLE_THICKNESS, PUDDLE_TOP, ROAD_Y};
 
 /// 路燈：每側每隔這麼遠一盞（兩側錯開，沿街看是每半個間距一盞）
 const LAMPPOST_SPACING: f32 = 50.0;
@@ -154,8 +154,8 @@ const PUDDLE_SPACING: f32 = 45.0;
 const PUDDLE_FROM_CURB: f32 = 1.5;
 /// 徒步街的積水離建築立面的距離
 const PUDDLE_PEDESTRIAN_INSET: f32 = 2.0;
-/// 積水比路面高出的距離（避免和路面重疊閃爍）
-const PUDDLE_LIFT: f32 = 0.02;
+/// 積水中心比路面高出的距離
+const PUDDLE_LIFT: f32 = PUDDLE_TOP - PUDDLE_THICKNESS / 2.0;
 
 /// 可破壞的櫥窗玻璃：商業地標正面靠牆角那一段，回傳 (中心位置, 繞 Y 軸的角度)
 pub fn shop_glass_placements(layout: &MapLayout) -> Vec<(Vec3, f32)> {

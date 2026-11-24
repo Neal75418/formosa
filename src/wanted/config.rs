@@ -110,6 +110,19 @@ pub const OFFICER_CAPSULE_RADIUS: f32 = 0.25;
 /// 間隙大（例如 0.1）時落地常停在間隙裡面，腿底會低於地面
 pub const OFFICER_CONTROLLER_OFFSET: f32 = 0.01;
 
+/// 警察頭（球）的中心在身體中心上方多高
+pub const OFFICER_HEAD_Y: f32 = 0.45;
+
+/// 警察頭（球）的半徑
+pub const OFFICER_HEAD_RADIUS: f32 = 0.15;
+
+/// 警察的頭部判定區：從畫出來的頭的下緣開始
+pub fn officer_head_hitbox() -> crate::combat::HeadHitbox {
+    crate::combat::HeadHitbox {
+        bottom: OFFICER_HEAD_Y - OFFICER_HEAD_RADIUS,
+    }
+}
+
 /// 警察的腿底在身體中心下方多遠（腿長 0.45、腿的中心在 −0.5）
 pub const OFFICER_LEGS_BELOW_CENTER: f32 = 0.725;
 

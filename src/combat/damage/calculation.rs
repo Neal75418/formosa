@@ -396,6 +396,8 @@ pub fn damage_system(
         else {
             continue;
         };
+        // 已經死掉的（同一幀被前一顆子彈打死，或更早就死了、還留在場上的警察）這一下不再算一次死亡
+        let was_alive = !health.is_dead();
 
         // 計算掩體傷害減免（含攻擊方向檢測）
         let target_pos = queries
@@ -483,15 +485,15 @@ pub fn damage_system(
         );
 
         // 檢查死亡
-        if health.is_dead() {
+        if was_alive && health.is_dead() {
             let hit_direction =
                 calculate_death_hit_direction(event.attacker, event.target, &queries.transforms);
             death_events.write(DeathEvent {
                 entity: event.target,
                 killer: event.attacker,
                 cause: event.source,
-                hit_position: event.hit_position,
                 hit_direction,
+                is_headshot: event.is_headshot,
             });
         }
     }
@@ -512,5 +514,74 @@ mod tests {
         assert!(front.distance(Vec2::NEG_Y) < 1e-4, "正前方 {front}");
         let right = screen_direction(&player, Vec3::new(10.0, 0.0, 0.0)).unwrap();
         assert!(right.distance(Vec2::X) < 1e-4, "右邊 {right}");
+    }
+
+    #[test]
+    fn the_death_event_says_whether_the_killing_shot_was_a_headshot() {
+        // 爆頭擊殺鏡頭看死亡事件上的旗標：致命的那一槍是不是爆頭要帶過去
+        for is_headshot in [true, false] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .add_message::<DamageEvent>()
+                .add_message::<DeathEvent>()
+                .add_message::<ArmorBreakEvent>()
+                .init_resource::<AudioManager>()
+                .init_resource::<NotificationQueue>()
+                .init_resource::<CombatState>()
+                .init_resource::<DamageIndicatorState>()
+                .init_resource::<FloatingDamageTracker>()
+                .init_resource::<BlockState>()
+                .add_systems(Update, damage_system);
+            let target = app
+                .world_mut()
+                .spawn((Health::new(10.0), Transform::default()))
+                .id();
+            app.world_mut().write_message(
+                DamageEvent::new(target, 50.0, DamageSource::Bullet).with_headshot(is_headshot),
+            );
+            app.update();
+            let deaths: Vec<bool> = app
+                .world_mut()
+                .resource_mut::<Messages<DeathEvent>>()
+                .drain()
+                .map(|death| death.is_headshot)
+                .collect();
+            assert_eq!(deaths, [is_headshot]);
+        }
+    }
+
+    #[test]
+    fn a_target_dies_only_once_when_two_shots_hit_it_in_the_same_frame() {
+        // 霰彈槍一槍好幾顆彈丸：第一顆打死之後，同一幀其他彈丸打到屍體不再算一次死亡
+        // （不然會掉兩份錢、連殺多算一次；後面那顆打到頭也不會變成爆頭擊殺）
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<DamageEvent>()
+            .add_message::<DeathEvent>()
+            .add_message::<ArmorBreakEvent>()
+            .init_resource::<AudioManager>()
+            .init_resource::<NotificationQueue>()
+            .init_resource::<CombatState>()
+            .init_resource::<DamageIndicatorState>()
+            .init_resource::<FloatingDamageTracker>()
+            .init_resource::<BlockState>()
+            .add_systems(Update, damage_system);
+        let target = app
+            .world_mut()
+            .spawn((Health::new(10.0), Transform::default()))
+            .id();
+        app.world_mut()
+            .write_message(DamageEvent::new(target, 50.0, DamageSource::Bullet));
+        app.world_mut().write_message(
+            DamageEvent::new(target, 50.0, DamageSource::Bullet).with_headshot(true),
+        );
+        app.update();
+        let deaths: Vec<bool> = app
+            .world_mut()
+            .resource_mut::<Messages<DeathEvent>>()
+            .drain()
+            .map(|death| death.is_headshot)
+            .collect();
+        assert_eq!(deaths, [false]);
     }
 }

@@ -12,7 +12,7 @@ use crate::ai::AiBehavior;
 use crate::audio::{play_weapon_fire_sound, AudioManager, WeaponSounds};
 use crate::combat::components::*;
 use crate::combat::health::{
-    check_headshot, DamageEvent, DamageSource, Damageable, HEADSHOT_MULTIPLIER,
+    hit_is_headshot, DamageEvent, DamageSource, Damageable, HeadTargets, HEADSHOT_MULTIPLIER,
 };
 use crate::combat::visuals::*;
 use crate::combat::weapon::*;
@@ -413,8 +413,7 @@ fn fire_ranged_weapon(
     rapier: &RapierContext,
     damage_events: &mut MessageWriter<DamageEvent>,
     skills: &mut PlayerSkills, // 用於 XP 獎勵
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) {
     let spread = if is_aiming {
         weapon.stats.spread * AIM_SPREAD_MULTIPLIER
@@ -435,28 +434,12 @@ fn fire_ranged_weapon(
     if weapon.stats.weapon_type == WeaponType::Shotgun {
         let pattern = generate_shotgun_pattern(weapon.stats.pellet_count, spread);
         for offset in pattern {
-            fire_bullet_with_offset(
-                commands,
-                &ctx,
-                offset,
-                damage_events,
-                skills,
-                damageable_query,
-                transform_query,
-            );
+            fire_bullet_with_offset(commands, &ctx, offset, damage_events, skills, head_targets);
         }
     } else {
         // 其他武器使用隨機散佈
         for _ in 0..weapon.stats.pellet_count {
-            fire_bullet(
-                commands,
-                &ctx,
-                spread,
-                damage_events,
-                skills,
-                damageable_query,
-                transform_query,
-            );
+            fire_bullet(commands, &ctx, spread, damage_events, skills, head_targets);
         }
     }
 
@@ -484,7 +467,7 @@ pub fn fire_weapon_system(
     mut recoil_state: ResMut<RecoilState>,
     mut camera_shake: ResMut<CameraShake>,
     mut damage_events: MessageWriter<DamageEvent>,
-    damageable_query: Query<Entity, (With<Damageable>, With<Transform>)>,
+    head_targets: HeadTargets,
     transform_query: Query<&Transform>,
 ) {
     let Some(visuals) = combat_visuals else {
@@ -598,7 +581,6 @@ pub fn fire_weapon_system(
                 weapon,
                 &rapier,
                 &mut damage_events,
-                &damageable_query,
                 combo_mult,
                 is_finisher,
             );
@@ -659,8 +641,7 @@ pub fn fire_weapon_system(
                 &rapier,
                 &mut damage_events,
                 &mut melee_ctx.skills,
-                &damageable_query,
-                &transform_query,
+                &head_targets,
             );
             apply_ranged_fire_effects(
                 weapon,
@@ -710,8 +691,7 @@ fn fire_bullet(
     spread_degrees: f32,
     damage_events: &mut MessageWriter<DamageEvent>,
     skills: &mut PlayerSkills, // 用於 XP 獎勵
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) {
     let spread_rad = spread_degrees.to_radians();
     let spread_x = (rand::random::<f32>() - 0.5) * 2.0 * spread_rad;
@@ -723,8 +703,7 @@ fn fire_bullet(
         Vec2::new(spread_x, spread_y),
         damage_events,
         skills,
-        damageable_query,
-        transform_query,
+        head_targets,
     );
 }
 
@@ -735,8 +714,7 @@ fn fire_bullet_with_offset(
     spread_offset: Vec2,
     damage_events: &mut MessageWriter<DamageEvent>,
     skills: &mut PlayerSkills, // 用於 XP 獎勵
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) {
     let right = ctx.direction.cross(Vec3::Y).normalize_or_zero();
     let up = right.cross(ctx.direction).normalize_or_zero();
@@ -762,8 +740,7 @@ fn fire_bullet_with_offset(
             tracer_style,
             damage_events,
             skills,
-            damageable_query,
-            transform_query,
+            head_targets,
         );
     } else {
         // === 有穿透：收集射線路徑上所有命中 ===
@@ -777,8 +754,7 @@ fn fire_bullet_with_offset(
             penetration,
             damage_events,
             skills,
-            damageable_query,
-            transform_query,
+            head_targets,
         );
     }
 }
@@ -793,8 +769,7 @@ fn fire_bullet_single_hit(
     tracer_style: TracerStyle,
     damage_events: &mut MessageWriter<DamageEvent>,
     skills: &mut PlayerSkills, // 用於 XP 獎勵
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) {
     if let Some((hit_entity, toi)) = ctx
         .rapier
@@ -808,14 +783,11 @@ fn fire_bullet_single_hit(
         let falloff_multiplier = ctx.weapon.stats.calculate_damage_falloff(distance);
 
         let (final_damage, is_headshot) = calculate_hit_damage(
-            ctx,
+            ctx.weapon.stats.damage,
+            falloff_multiplier,
             hit_entity,
             hit_pos,
-            distance,
-            falloff_multiplier,
-            1.0,
-            damageable_query,
-            transform_query,
+            head_targets,
         );
 
         damage_events.write(
@@ -846,8 +818,7 @@ fn fire_bullet_penetrating(
     penetration: u8,
     damage_events: &mut MessageWriter<DamageEvent>,
     skills: &mut PlayerSkills, // 用於 XP 獎勵
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) {
     // 收集射線路徑上所有命中（最多 penetration + 1 個目標）
     let max_hits = (penetration as usize) + 1;
@@ -895,14 +866,11 @@ fn fire_bullet_penetrating(
         let penetration_multiplier = penetration_falloff.powi(layer as i32);
 
         let (final_damage, is_headshot) = calculate_hit_damage(
-            ctx,
+            ctx.weapon.stats.damage,
+            falloff_multiplier * penetration_multiplier,
             hit_entity,
             hit_pos,
-            distance,
-            falloff_multiplier,
-            penetration_multiplier,
-            damageable_query,
-            transform_query,
+            head_targets,
         );
 
         damage_events.write(
@@ -919,36 +887,17 @@ fn fire_bullet_penetrating(
     }
 }
 
-/// 計算單次命中傷害（含距離衰減、穿透衰減、爆頭檢測）
+/// 一顆子彈打中 hit_entity 的傷害與是否爆頭：基礎傷害乘上衰減倍率，打在頭上再乘爆頭倍率
 fn calculate_hit_damage(
-    ctx: &FireContext,
+    base_damage: f32,
+    multiplier: f32,
     hit_entity: Entity,
     hit_pos: Vec3,
-    _distance: f32,
-    falloff_multiplier: f32,
-    penetration_multiplier: f32,
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
-    transform_query: &Query<&Transform>,
+    head_targets: &HeadTargets,
 ) -> (f32, bool) {
-    if damageable_query.get(hit_entity).is_ok() {
-        let mut damage = ctx.weapon.stats.damage * falloff_multiplier * penetration_multiplier;
-
-        let headshot = if let Ok(target_transform) = transform_query.get(hit_entity) {
-            check_headshot(hit_pos, target_transform.translation.y)
-        } else {
-            false
-        };
-
-        if headshot {
-            damage *= HEADSHOT_MULTIPLIER;
-        }
-        (damage, headshot)
-    } else {
-        (
-            ctx.weapon.stats.damage * falloff_multiplier * penetration_multiplier,
-            false,
-        )
-    }
+    let headshot = hit_is_headshot(hit_entity, hit_pos, head_targets);
+    let headshot_multiplier = if headshot { HEADSHOT_MULTIPLIER } else { 1.0 };
+    (base_damage * multiplier * headshot_multiplier, headshot)
 }
 
 // ============================================================================
@@ -1021,3 +970,7 @@ pub fn stealth_takedown_system(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "firing_tests.rs"]
+mod tests;

@@ -11,7 +11,7 @@ use bevy_rapier3d::prelude::*;
 use rand::Rng;
 
 use crate::ai::{AiMovement, PatrolPath};
-use crate::combat::{BodyPart, Damageable, Health, HitReaction};
+use crate::combat::{BodyPart, Damageable, HeadHitbox, Health, HitReaction};
 use crate::core::math::look_rotation_y_flat;
 use crate::core::PEDESTRIAN_COLLISION_GROUPS;
 use crate::pedestrian::behavior::{DailyBehavior, ShelterSeeker};
@@ -194,6 +194,7 @@ fn spawn_pedestrian(
     let head_radius = 0.12;
     let torso_height = 0.5;
     let leg_height = 0.45;
+    let head_center_y = torso_height / 2.0 + head_radius + 0.05;
 
     // 計算朝向
     let look_dir = if start_index + 1 < waypoints.len() {
@@ -255,6 +256,9 @@ fn spawn_pedestrian(
             // 物理組件（分開 insert 以符合 Bundle 大小限制）
             RigidBody::KinematicPositionBased,
             Collider::capsule_y(FEET_BELOW_CENTER - BODY_RADIUS, BODY_RADIUS),
+            HeadHitbox {
+                bottom: head_center_y - head_radius,
+            },
             PEDESTRIAN_COLLISION_GROUPS,
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(0.01),
@@ -268,7 +272,7 @@ fn spawn_pedestrian(
             parent.spawn((
                 Mesh3d(visuals.head_mesh.clone()),
                 MeshMaterial3d(visuals.skin_materials[indices.skin].clone()),
-                Transform::from_xyz(0.0, torso_height / 2.0 + head_radius + 0.05, 0.0),
+                Transform::from_xyz(0.0, head_center_y, 0.0),
                 BodyPart::head(),
             ));
             // 頭髮（不需要物理，跟隨頭部）

@@ -9,7 +9,8 @@ use super::{
     EnemyTypeAppearance, EnemyVisuals, HairStyle, SquadMember, SquadRole,
 };
 use crate::combat::{
-    Damageable, DeathEvent, Enemy, EnemyArm, EnemyType, Health, HitReaction, Ragdoll, Weapon,
+    Damageable, DeathEvent, Enemy, EnemyArm, EnemyType, HeadHitbox, Health, HitReaction, Ragdoll,
+    Weapon,
 };
 use crate::core::{COLLISION_GROUP_CHARACTER, COLLISION_GROUP_STATIC, COLLISION_GROUP_VEHICLE};
 use crate::player::Player;
@@ -121,6 +122,21 @@ fn spawn_height(enemy_type: EnemyType) -> f32 {
 /// 比例 1 的人形模型，鞋底在身體中心下方多遠（腳掌在 −0.68、鞋頭的球往下多 0.0196）
 const MODEL_FEET_BELOW_CENTER: f32 = 0.6996;
 
+/// 比例 1 的頭（球）的半徑，跟 `EnemyVisuals` 的頭一樣大
+const HEAD_RADIUS: f32 = 0.1;
+
+/// 頭的中心比角色中心高多少：碰撞體圓柱段的頂端再往上 0.12（比例 1）
+fn head_center_height(half_height: f32, scale: f32) -> f32 {
+    half_height + 0.12 * scale
+}
+
+/// 頭部判定區從畫出來的頭的下緣開始
+fn head_hitbox(half_height: f32, scale: f32) -> HeadHitbox {
+    HeadHitbox {
+        bottom: head_center_height(half_height, scale) - HEAD_RADIUS * scale,
+    }
+}
+
 /// 生成單個敵人（人形模型 - 有關節的完整人體）
 fn spawn_enemy(
     config: &AiConfig,
@@ -228,6 +244,7 @@ fn spawn_enemy(
     // 物理和視覺
     commands.entity(entity).insert((
         Collider::capsule_y(collider_half_height, collider_radius),
+        head_hitbox(collider_half_height, scale),
         RigidBody::KinematicPositionBased, // 敵人使用運動學剛體
         KinematicCharacterController {
             // 地圖是平的，不需要往下吸附；跑進建築的內角時，吸附會在某一幀把敵人拉進地面
@@ -267,7 +284,7 @@ fn spawn_humanoid_mesh(
     half_height: f32,
 ) {
     // === 身體比例常數（以碰撞體中心為原點）===
-    let head_y = half_height + 0.12 * scale;
+    let head_y = head_center_height(half_height, scale);
     let neck_y = half_height - 0.02 * scale;
     let chest_y = 0.15 * scale;
     let waist_y = -0.05 * scale;
@@ -321,7 +338,7 @@ fn spawn_head(
     head_y: f32,
     scale: f32,
 ) {
-    let head_radius = 0.1 * scale;
+    let head_radius = HEAD_RADIUS * scale;
 
     // 頭部主體（略扁的球體）
     parent.spawn((

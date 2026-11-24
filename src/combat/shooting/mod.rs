@@ -15,6 +15,8 @@ mod input;
 mod melee;
 
 // Re-exports — 保持對外 API 不變
+#[cfg(test)]
+pub(crate) use auto_aim::apply_lock_on_aim_assist;
 pub use auto_aim::auto_aim_system;
 pub use effects::{
     bleed_damage_system, bullet_tracer_system, holding_pose_system, impact_effect_system,

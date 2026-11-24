@@ -507,3 +507,77 @@ fn a_pedestrian_hit_by_a_car_lands_on_its_feet_and_runs_off() {
         }
     }
 }
+
+#[test]
+fn a_bullet_in_a_pedestrians_head_is_a_headshot_and_one_just_below_it_is_not() {
+    use bevy::ecs::system::RunSystemOnce;
+    // 射擊用這個判定決定爆頭（2.5 倍傷害、命中標記）：打在畫出來的頭上要算，頭的下緣往下 5 mm 不算
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin))
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>();
+    let point = Vec3::new(3.0, WAYPOINT_Y, 4.0);
+    app.world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>| {
+                let visuals = PedestrianVisuals::new(&mut meshes, &mut materials);
+                spawn_pedestrian(
+                    &mut commands,
+                    point,
+                    vec![point, point + Vec3::X * 10.0],
+                    0,
+                    false,
+                    &PedestrianConfig::default(),
+                    &visuals,
+                );
+            },
+        )
+        .unwrap();
+    app.update();
+    let world = app.world_mut();
+    let (ped, center) = world
+        .query_filtered::<(Entity, &Transform), With<Pedestrian>>()
+        .single(world)
+        .map(|(entity, transform)| (entity, transform.translation))
+        .unwrap();
+    let head = world
+        .get::<Children>(ped)
+        .unwrap()
+        .iter()
+        .find(|child| {
+            world
+                .get::<BodyPart>(*child)
+                .is_some_and(|part| part.part_type == crate::combat::BodyPartType::Head)
+        })
+        .expect("行人有頭");
+    let mesh = world.get::<Mesh3d>(head).unwrap().0.clone();
+    let global = *world.get::<GlobalTransform>(head).unwrap();
+    let head_bottom = world
+        .resource::<Assets<Mesh>>()
+        .get(&mesh)
+        .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        .unwrap()
+        .iter()
+        .map(|p| global.transform_point(Vec3::from(*p)).y)
+        .fold(f32::INFINITY, f32::min);
+    let mut headshot_at = |y: f32| {
+        world
+            .run_system_once(move |heads: crate::combat::HeadTargets| {
+                let hit = Vec3::new(center.x, y, center.z);
+                crate::combat::hit_is_headshot(ped, hit, &heads)
+            })
+            .unwrap()
+    };
+    assert!(
+        headshot_at(head_bottom + 0.005),
+        "頭的下緣在中心上方 {}，打在頭上不算爆頭",
+        head_bottom - center.y
+    );
+    assert!(
+        !headshot_at(head_bottom - 0.005),
+        "打在頭的下緣下面算成爆頭"
+    );
+}

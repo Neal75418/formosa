@@ -22,8 +22,6 @@ use crate::wanted::{CrimeEvent, PoliceOfficer};
 // ============================================================================
 // 死亡系統常數
 // ============================================================================
-/// 爆頭高度閾值（相對於敵人位置，約肩膀以上）
-const HEADSHOT_HEIGHT_THRESHOLD: f32 = 0.85;
 /// 胸口高度（衝量應用點）
 const CHEST_HEIGHT: f32 = 1.0;
 /// 重生計時器時長（秒）
@@ -147,7 +145,6 @@ fn handle_police_death_crime(
 #[inline]
 fn determine_killcam_trigger(
     event: &DeathEvent,
-    enemy_pos: Vec3,
     remaining_enemies: usize,
     killcam: &KillCamState,
 ) -> Option<KillCamTrigger> {
@@ -156,11 +153,7 @@ fn determine_killcam_trigger(
     }
 
     // 檢查擊殺條件（優先順序：爆頭 > 最後敵人 > 連殺）
-    let is_headshot = event
-        .hit_position
-        .is_some_and(|p| p.y > enemy_pos.y + HEADSHOT_HEIGHT_THRESHOLD);
-
-    if is_headshot {
+    if event.is_headshot {
         Some(KillCamTrigger::Headshot)
     } else if remaining_enemies == 0 {
         Some(KillCamTrigger::LastEnemy)
@@ -188,7 +181,7 @@ fn handle_killcam(
     killcam.record_kill(current_time);
 
     let remaining_enemies = all_enemies_query.iter().count().saturating_sub(1);
-    let trigger_type = determine_killcam_trigger(event, enemy_pos, remaining_enemies, killcam);
+    let trigger_type = determine_killcam_trigger(event, remaining_enemies, killcam);
 
     if let Some(trigger) = trigger_type {
         killcam.trigger(trigger, event.entity, enemy_pos, current_time);
@@ -265,6 +258,7 @@ fn setup_ragdoll_physics(
 
     entity_commands
         .insert(Ragdoll::with_impulse(impulse_dir, impulse_strength))
+        .remove::<HeadHitbox>()
         .remove::<KinematicCharacterController>()
         .remove::<AiBehavior>()
         .remove::<AiMovement>()
@@ -364,6 +358,11 @@ pub fn death_system(
         // 玩家死亡
         if handle_player_death(event.entity, &queries.player, &mut res.respawn_state) {
             continue;
+        }
+
+        // 打死的警察不會倒下、照樣站著：拿掉頭部判定區，補槍打頭不再算爆頭
+        if queries.police.contains(event.entity) {
+            commands.entity(event.entity).remove::<HeadHitbox>();
         }
 
         // 犯罪事件
@@ -598,5 +597,73 @@ mod tests {
             app.world().get::<Transform>(player).unwrap().translation,
             Vec3::new(5.0, crate::world::PLAYER_RESPAWN_Y, -5.0)
         );
+    }
+
+    #[test]
+    fn a_headshot_kill_starts_the_headshot_kill_cam_and_a_body_shot_does_not() {
+        // 子彈爆頭擊殺 → 爆頭擊殺鏡頭；打在身上、場上還有敵人、沒有連殺 → 不觸發
+        let killed = |is_headshot: bool| DeathEvent {
+            entity: Entity::PLACEHOLDER,
+            killer: None,
+            cause: DamageSource::Bullet,
+            hit_direction: None,
+            is_headshot,
+        };
+        let killcam = KillCamState::default();
+        assert_eq!(
+            determine_killcam_trigger(&killed(true), 3, &killcam),
+            Some(KillCamTrigger::Headshot)
+        );
+        assert_eq!(determine_killcam_trigger(&killed(false), 3, &killcam), None);
+    }
+
+    #[test]
+    fn a_falling_enemy_corpse_no_longer_takes_headshots() {
+        // 敵人倒下變成布娃娃後會翻倒，頭不在原本的高度：打到屍體不算爆頭
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let enemy = world
+            .spawn((
+                Transform::from_xyz(0.0, 0.8, 0.0),
+                HeadHitbox { bottom: 0.47 },
+            ))
+            .id();
+        world
+            .run_system_once(move |mut commands: Commands| {
+                setup_ragdoll_physics(&mut commands, enemy, Vec3::NEG_Z, 10.0, 1.0);
+            })
+            .unwrap();
+        assert!(world.get::<HeadHitbox>(enemy).is_none());
+    }
+
+    #[test]
+    fn a_dead_officer_no_longer_takes_headshots() {
+        // 打死的警察不會倒下、照樣站著：補槍打頭不能再算爆頭（不然會被擊退、拿爆頭經驗值）
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<DeathEvent>()
+            .add_message::<CrimeEvent>()
+            .init_resource::<NotificationQueue>()
+            .init_resource::<RespawnState>()
+            .init_resource::<crate::combat::RagdollTracker>()
+            .init_resource::<KillCamState>()
+            .add_systems(Update, death_system);
+        let officer = app
+            .world_mut()
+            .spawn((
+                PoliceOfficer::default(),
+                Transform::from_xyz(0.0, 0.8, 0.0),
+                HeadHitbox { bottom: 0.3 },
+            ))
+            .id();
+        app.world_mut().write_message(DeathEvent {
+            entity: officer,
+            killer: None,
+            cause: DamageSource::Bullet,
+            hit_direction: None,
+            is_headshot: false,
+        });
+        app.update();
+        assert!(app.world().get::<HeadHitbox>(officer).is_none());
     }
 }

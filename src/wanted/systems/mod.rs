@@ -36,7 +36,7 @@ pub fn setup_police_visuals(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let body_mesh = meshes.add(Cuboid::new(0.4, 0.6, 0.25));
-    let head_mesh = meshes.add(Sphere::new(0.15));
+    let head_mesh = meshes.add(Sphere::new(OFFICER_HEAD_RADIUS));
     let arm_mesh = meshes.add(Cuboid::new(0.1, 0.4, 0.1));
     let leg_mesh = meshes.add(Cuboid::new(0.12, 0.45, 0.12));
 
@@ -410,6 +410,7 @@ pub(crate) fn spawn_police_officer(
             },
             RigidBody::KinematicPositionBased,
             Collider::capsule_y(OFFICER_CAPSULE_HALF_HEIGHT, OFFICER_CAPSULE_RADIUS),
+            officer_head_hitbox(),
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(OFFICER_CONTROLLER_OFFSET),
                 // 地圖是平的，不需要往下吸附；追人撞進建築的內角時，吸附會在某一幀把警察拉進地面
@@ -428,7 +429,7 @@ pub(crate) fn spawn_police_officer(
         (
             &visuals.head_mesh,
             &visuals.skin_material,
-            Vec3::new(0.0, 0.45, 0.0),
+            Vec3::new(0.0, OFFICER_HEAD_Y, 0.0),
         ),
         (
             &visuals.leg_mesh,

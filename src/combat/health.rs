@@ -225,16 +225,27 @@ impl DamageEvent {
 
 /// 爆頭傷害倍率
 pub const HEADSHOT_MULTIPLIER: f32 = 2.5;
-/// 頭部判定區域下限（相對於角色腳底，約肩膀高度）
-const HEAD_HITBOX_MIN_HEIGHT: f32 = 1.5;
-/// 頭部判定區域上限（相對於角色腳底，約頭頂高度）
-const HEAD_HITBOX_MAX_HEIGHT: f32 = 2.0;
+/// 頭部判定區：命中點不低於「角色中心 + bottom」算爆頭。生成角色時照畫出來的頭放上；
+/// 玻璃、木板這類可破壞物和車沒有，打不出爆頭
+#[derive(Component, Clone, Copy, Debug)]
+pub struct HeadHitbox {
+    /// 模型頭部的下緣比角色中心（碰撞體中心）高多少（公尺）
+    pub bottom: f32,
+}
 
-/// 檢查是否為爆頭（根據擊中位置和目標位置判斷）
-pub fn check_headshot(hit_position: Vec3, target_base_y: f32) -> bool {
-    let head_min = target_base_y + HEAD_HITBOX_MIN_HEIGHT;
-    let head_max = target_base_y + HEAD_HITBOX_MAX_HEIGHT;
-    hit_position.y >= head_min && hit_position.y <= head_max
+/// 有頭部判定區的角色（敵人、行人、警察）和它的位置
+pub type HeadTargets<'w, 's> = Query<'w, 's, (&'static Transform, &'static HeadHitbox)>;
+
+/// 命中點是否打在頭上
+pub fn check_headshot(hit_position: Vec3, target_center_y: f32, head: &HeadHitbox) -> bool {
+    hit_position.y >= target_center_y + head.bottom
+}
+
+/// 子彈打在 target 的 hit_position 算不算爆頭；沒有頭部判定區的目標一律不算
+pub fn hit_is_headshot(target: Entity, hit_position: Vec3, heads: &HeadTargets) -> bool {
+    heads
+        .get(target)
+        .is_ok_and(|(transform, head)| check_headshot(hit_position, transform.translation.y, head))
 }
 
 /// 死亡事件
@@ -243,8 +254,8 @@ pub struct DeathEvent {
     pub entity: Entity,
     pub killer: Option<Entity>,
     pub cause: DamageSource,
-    pub hit_position: Option<Vec3>,  // 擊中位置（用於計算布娃娃方向）
     pub hit_direction: Option<Vec3>, // 擊中方向（用於施加衝擊力）
+    pub is_headshot: bool,           // 致命的那一擊是否爆頭（爆頭擊殺鏡頭）
 }
 
 /// 護甲破碎事件

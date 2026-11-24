@@ -516,3 +516,66 @@ fn an_officer_chasing_into_a_corner_keeps_its_feet_on_the_ground() {
         );
     }
 }
+
+#[test]
+fn a_bullet_in_an_officers_head_is_a_headshot_and_one_just_below_it_is_not() {
+    // 射擊用這個判定決定爆頭（2.5 倍傷害、擊退）：打在畫出來的頭上要算，頭的下緣往下 5 mm 不算
+
+    use super::systems::{setup_police_visuals, spawn_police_officer};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin))
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Startup, setup_police_visuals);
+    app.update();
+    app.world_mut()
+        .run_system_once(|mut commands: Commands, visuals: Res<PoliceVisuals>| {
+            spawn_police_officer(&mut commands, Vec3::ZERO, &visuals, 2);
+        })
+        .unwrap();
+    app.update();
+    let world = app.world_mut();
+    let head_mesh = world.resource::<PoliceVisuals>().head_mesh.clone();
+    let (officer, center) = world
+        .query_filtered::<(Entity, &Transform), With<PoliceOfficer>>()
+        .single(world)
+        .map(|(entity, transform)| (entity, transform.translation))
+        .unwrap();
+    let head = world
+        .get::<Children>(officer)
+        .unwrap()
+        .iter()
+        .find(|child| {
+            world
+                .get::<Mesh3d>(*child)
+                .is_some_and(|m| m.0 == head_mesh)
+        })
+        .expect("警察有頭");
+    let global = *world.get::<GlobalTransform>(head).unwrap();
+    let head_bottom = world
+        .resource::<Assets<Mesh>>()
+        .get(&head_mesh)
+        .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        .unwrap()
+        .iter()
+        .map(|p| global.transform_point(Vec3::from(*p)).y)
+        .fold(f32::INFINITY, f32::min);
+    let mut headshot_at = |y: f32| {
+        world
+            .run_system_once(move |heads: crate::combat::HeadTargets| {
+                let hit = Vec3::new(center.x, y, center.z);
+                crate::combat::hit_is_headshot(officer, hit, &heads)
+            })
+            .unwrap()
+    };
+    assert!(
+        headshot_at(head_bottom + 0.005),
+        "頭的下緣在中心上方 {}，打在頭上不算爆頭",
+        head_bottom - center.y
+    );
+    assert!(
+        !headshot_at(head_bottom - 0.005),
+        "打在頭的下緣下面算成爆頭"
+    );
+}

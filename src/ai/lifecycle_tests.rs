@@ -266,3 +266,143 @@ fn an_enemy_that_ran_into_a_wall_stands_back_on_the_ground() {
         );
     }
 }
+
+const ENEMY_TYPES: [EnemyType; 4] = [
+    EnemyType::Gangster,
+    EnemyType::Thug,
+    EnemyType::Military,
+    EnemyType::Boss,
+];
+
+/// 沒有物理的世界裡用真正的生成函式生一個敵人，回傳 (App, 敵人)
+fn spawned_enemy(enemy_type: EnemyType) -> (App, Entity) {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin))
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Startup, setup_enemy_visuals);
+    app.update();
+    app.world_mut()
+        .run_system_once(move |mut commands: Commands, visuals: Res<EnemyVisuals>| {
+            spawn_enemy(
+                &AiConfig::default(),
+                &mut commands,
+                &visuals,
+                Vec3::new(0.0, spawn_height(enemy_type), 0.0),
+                enemy_type,
+                &mut rand::rng(),
+            );
+        })
+        .unwrap();
+    app.update();
+    let world = app.world_mut();
+    let enemy = world
+        .query_filtered::<Entity, With<Enemy>>()
+        .single(world)
+        .unwrap();
+    (app, enemy)
+}
+
+/// 敵人身上用 mesh 這個網格畫的那一塊，在世界座標裡的（最低, 最高）高度
+fn part_extent(world: &World, enemy: Entity, mesh: &Handle<Mesh>) -> (f32, f32) {
+    let part = world
+        .get::<Children>(enemy)
+        .unwrap()
+        .iter()
+        .find(|child| world.get::<Mesh3d>(*child).is_some_and(|m| m.0 == *mesh))
+        .expect("敵人身上有這一塊");
+    let global = *world.get::<GlobalTransform>(part).unwrap();
+    world
+        .resource::<Assets<Mesh>>()
+        .get(mesh)
+        .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        .unwrap()
+        .iter()
+        .map(|p| global.transform_point(Vec3::from(*p)).y)
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), y| {
+            (low.min(y), high.max(y))
+        })
+}
+
+/// 子彈打在敵人正中間、高度 y 的地方算不算爆頭（走射擊用的判定）
+fn headshot_at(app: &mut App, enemy: Entity, y: f32) -> bool {
+    let center = app.world().get::<Transform>(enemy).unwrap().translation;
+    app.world_mut()
+        .run_system_once(move |heads: crate::combat::HeadTargets| {
+            let hit = Vec3::new(center.x, y, center.z);
+            crate::combat::hit_is_headshot(enemy, hit, &heads)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_bullet_in_an_enemys_head_is_a_headshot_and_one_just_below_it_is_not() {
+    // 射擊用這個判定決定爆頭（2.5 倍傷害、命中標記、爆頭擊殺鏡頭）：打在畫出來的頭上要算，
+    // 頭的下緣往下 5 mm 不算
+    for enemy_type in ENEMY_TYPES {
+        let (mut app, enemy) = spawned_enemy(enemy_type);
+        let head_mesh = app.world().resource::<EnemyVisuals>().head.clone();
+        let (head_bottom, _) = part_extent(app.world(), enemy, &head_mesh);
+        let center_y = app.world().get::<Transform>(enemy).unwrap().translation.y;
+        assert!(
+            headshot_at(&mut app, enemy, head_bottom + 0.005),
+            "{enemy_type:?} 頭的下緣在中心上方 {}，打在頭上不算爆頭",
+            head_bottom - center_y
+        );
+        assert!(
+            !headshot_at(&mut app, enemy, head_bottom - 0.005),
+            "{enemy_type:?} 打在頭的下緣下面算成爆頭"
+        );
+    }
+}
+
+#[test]
+fn locking_on_pulls_the_aim_to_an_enemys_chest_not_its_head() {
+    // 右鍵鎖定時，瞄準點被拉向鎖定的敵人：瞄著它的正中間時，拉過去的點要在畫出來的胸口上；
+    // 瞄著它頭頂時也只拉到身上，不會變成爆頭
+    for enemy_type in ENEMY_TYPES {
+        let (mut app, enemy) = spawned_enemy(enemy_type);
+        let chest_mesh = app.world().resource::<EnemyVisuals>().chest.clone();
+        let (chest_low, chest_high) = part_extent(app.world(), enemy, &chest_mesh);
+        let center = app.world().get::<Transform>(enemy).unwrap().translation;
+        let top = center.y
+            + app
+                .world()
+                .get::<Collider>(enemy)
+                .unwrap()
+                .raw
+                .compute_local_aabb()
+                .maxs
+                .y;
+        let mut locked_aim = |aim_y: f32| {
+            app.world_mut()
+                .run_system_once(move |transforms: Query<&Transform>| {
+                    let lock_on = crate::combat::LockOnState {
+                        locked_target: Some(enemy),
+                        ..default()
+                    };
+                    crate::combat::apply_lock_on_aim_assist(
+                        center.with_y(aim_y),
+                        &lock_on,
+                        &transforms,
+                    )
+                })
+                .unwrap()
+        };
+        let at_center = locked_aim(center.y);
+        assert!(
+            (chest_low..=chest_high).contains(&at_center.y),
+            "{enemy_type:?} 瞄著正中間，鎖定後瞄在中心上方 {}，胸口在 {}～{}",
+            at_center.y - center.y,
+            chest_low - center.y,
+            chest_high - center.y
+        );
+        let at_top = locked_aim(top);
+        assert!(
+            !headshot_at(&mut app, enemy, at_top.y),
+            "{enemy_type:?} 瞄著頭頂，鎖定後瞄在中心上方 {}，算成爆頭",
+            at_top.y - center.y
+        );
+    }
+}

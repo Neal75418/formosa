@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
-use crate::combat::health::{BleedEffect, DamageEvent, DamageSource, Damageable, BLEED_CHANCE};
+use crate::combat::health::{BleedEffect, DamageEvent, DamageSource, BLEED_CHANCE};
 use crate::combat::weapon::*;
 use crate::core::rapier_real_to_f32;
 
@@ -22,14 +22,13 @@ pub(super) fn fire_melee(
     weapon: &Weapon,
     rapier: &RapierContext,
     damage_events: &mut MessageWriter<DamageEvent>,
-    damageable_query: &Query<Entity, (With<Damageable>, With<Transform>)>,
     combo_multiplier: f32,
     is_finisher: bool,
 ) -> bool {
     let filter = QueryFilter::default().exclude_collider(attacker);
     let damage = weapon.stats.damage * combo_multiplier;
 
-    let hit = match weapon.stats.weapon_type {
+    match weapon.stats.weapon_type {
         WeaponType::Staff => {
             // 棍棒：弧形掃擊，可命中多個目標
             fire_staff_sweep(
@@ -82,10 +81,7 @@ pub(super) fn fire_melee(
                 false
             }
         }
-    };
-
-    let _ = damageable_query; // 保留參數以供未來使用
-    hit
+    }
 }
 
 /// 棍棒弧形掃擊攻擊（回傳是否命中）

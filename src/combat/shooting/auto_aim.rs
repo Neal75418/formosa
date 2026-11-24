@@ -13,8 +13,10 @@ use crate::combat::health::{Damageable, Health};
 use crate::core::{CameraSettings, GameState};
 use crate::player::Player;
 
-/// 目標中心質量高度（相對於 Transform.translation）
-pub const TARGET_CENTER_MASS_HEIGHT: f32 = 1.0;
+/// 鎖定時視線檢查瞄向目標中心上方多高
+pub const LOS_TARGET_HEIGHT: f32 = 1.0;
+/// 鎖定時瞄準點拉向目標中心上方多高（胸口）
+const LOCK_ON_AIM_HEIGHT: f32 = 0.15;
 /// 玩家視線起點高度
 const EYE_HEIGHT: f32 = 1.5;
 
@@ -117,7 +119,7 @@ pub fn auto_aim_system(
 
 /// 計算鎖定吸附後的瞄準點
 ///
-/// 將原始瞄準點以 `snap_strength` 比例混合到鎖定目標的中心質量位置。
+/// 將原始瞄準點以 `snap_strength` 比例混合到鎖定目標的胸口。
 pub fn apply_lock_on_aim_assist(
     aim_point: Vec3,
     lock_on: &LockOnState,
@@ -129,8 +131,8 @@ pub fn apply_lock_on_aim_assist(
     let Ok(target_transform) = transform_query.get(target_entity) else {
         return aim_point;
     };
-    let target_center = target_transform.translation + Vec3::Y * TARGET_CENTER_MASS_HEIGHT;
-    aim_point.lerp(target_center, lock_on.snap_strength)
+    let chest = target_transform.translation + Vec3::Y * LOCK_ON_AIM_HEIGHT;
+    aim_point.lerp(chest, lock_on.snap_strength)
 }
 
 // ============================================================================
@@ -191,7 +193,7 @@ fn validate_locked_target(
 
     // 視線檢測
     let eye_pos = player_pos + Vec3::Y * EYE_HEIGHT;
-    let target_center = target_transform.translation + Vec3::Y * TARGET_CENTER_MASS_HEIGHT;
+    let target_center = target_transform.translation + Vec3::Y * LOS_TARGET_HEIGHT;
     let to_target = target_center - eye_pos;
     let to_target_len_sq = to_target.length_squared();
 
@@ -300,7 +302,7 @@ fn find_target_with_filter(
             continue;
         }
 
-        let target_center = transform.translation + Vec3::Y * TARGET_CENTER_MASS_HEIGHT;
+        let target_center = transform.translation + Vec3::Y * LOS_TARGET_HEIGHT;
         let to_target = target_center - eye_pos;
         let dist_sq = to_target.length_squared();
 
@@ -388,8 +390,8 @@ mod tests {
     }
 
     #[test]
-    fn test_target_center_mass_height() {
-        assert_eq!(TARGET_CENTER_MASS_HEIGHT, 1.0);
+    fn test_los_target_height() {
+        assert_eq!(LOS_TARGET_HEIGHT, 1.0);
     }
 
     // --- distance_squared 常數一致性 ---

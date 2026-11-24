@@ -437,6 +437,7 @@ fn spawn_roadblock_police(
         .insert((
             RigidBody::KinematicPositionBased,
             Collider::capsule_y(0.4, 0.25),
+            officer_head_hitbox(),
             KinematicCharacterController {
                 offset: CharacterLength::Absolute(0.1),
                 ..default()
@@ -457,7 +458,7 @@ fn spawn_roadblock_police(
         parent.spawn((
             Mesh3d(visuals.head_mesh.clone()),
             MeshMaterial3d(visuals.skin_material.clone()),
-            Transform::from_translation(Vec3::new(0.0, 0.45, 0.0)),
+            Transform::from_translation(Vec3::new(0.0, OFFICER_HEAD_Y, 0.0)),
         ));
     });
 

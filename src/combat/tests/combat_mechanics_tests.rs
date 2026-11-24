@@ -134,29 +134,12 @@ fn test_damage_event_builder() {
 // ============================================================================
 
 #[test]
-fn test_check_headshot() {
-    let base_y = 0.0;
-
-    // 身體射擊
-    assert!(!check_headshot(Vec3::new(0.0, 1.0, 0.0), base_y));
-
-    // 頭部射擊 (1.5m - 2.0m)
-    assert!(check_headshot(Vec3::new(0.0, 1.5, 0.0), base_y));
-    assert!(check_headshot(Vec3::new(0.0, 1.75, 0.0), base_y));
-    assert!(check_headshot(Vec3::new(0.0, 2.0, 0.0), base_y));
-
-    // 超過頭部
-    assert!(!check_headshot(Vec3::new(0.0, 2.1, 0.0), base_y));
-}
-
-#[test]
-fn test_check_headshot_elevated() {
-    let base_y = 5.0; // 站在平台上
-
-    assert!(!check_headshot(Vec3::new(0.0, 6.0, 0.0), base_y));
-    assert!(check_headshot(Vec3::new(0.0, 6.5, 0.0), base_y));
-    assert!(check_headshot(Vec3::new(0.0, 7.0, 0.0), base_y));
-    assert!(!check_headshot(Vec3::new(0.0, 7.1, 0.0), base_y));
+fn a_hit_counts_as_headshot_from_the_bottom_of_the_head_up() {
+    // 頭的下緣在角色中心上方 0.47 m：中心站在 5 m 高的平台上也一樣照中心算
+    let head = HeadHitbox { bottom: 0.47 };
+    assert!(check_headshot(Vec3::new(0.0, 5.47, 0.0), 5.0, &head));
+    assert!(check_headshot(Vec3::new(0.0, 5.7, 0.0), 5.0, &head));
+    assert!(!check_headshot(Vec3::new(0.0, 5.44, 0.0), 5.0, &head));
 }
 
 // ============================================================================

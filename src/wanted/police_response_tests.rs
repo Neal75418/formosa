@@ -279,11 +279,15 @@ fn officers_on_flat_ground() -> (App, Entity, Vec<Entity>) {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
         1.0 / 60.0,
     )))
+    .add_systems(PreUpdate, crate::world::settle_grounded_characters)
     .add_systems(Startup, setup_police_visuals);
+    // 地面：和遊戲一樣的那一塊（薄板，中心與大小取自地圖資料）
+    let ground_layout = crate::world::ximending_layout();
+    let ground_half = ground_layout.ground_collider_half_extents;
     app.world_mut().spawn((
-        Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
+        Transform::from_translation(ground_layout.ground_center),
         RigidBody::Fixed,
-        Collider::cuboid(200.0, 0.5, 200.0),
+        Collider::cuboid(ground_half.x, ground_half.y, ground_half.z),
     ));
     let player = app
         .world_mut()
@@ -443,11 +447,15 @@ fn officer_chasing_into_a_corner(step_out: f32, start: Vec3) -> f32 {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
         1.0 / 60.0,
     )))
+    .add_systems(PreUpdate, crate::world::settle_grounded_characters)
     .add_systems(Startup, setup_police_visuals);
+    // 地面：和遊戲一樣的那一塊（薄板，中心與大小取自地圖資料）
+    let ground_layout = crate::world::ximending_layout();
+    let ground_half = ground_layout.ground_collider_half_extents;
     app.world_mut().spawn((
-        Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
+        Transform::from_translation(ground_layout.ground_center),
         RigidBody::Fixed,
-        Collider::cuboid(200.0, 0.5, 200.0),
+        Collider::cuboid(ground_half.x, ground_half.y, ground_half.z),
     ));
     app.world_mut().spawn((
         Transform::from_xyz(7.5, 2.0, -3.0),
@@ -494,9 +502,17 @@ fn officer_chasing_into_a_corner(step_out: f32, start: Vec3) -> f32 {
 
 #[test]
 fn an_officer_chasing_into_a_corner_keeps_its_feet_on_the_ground() {
-    // 追人時撞進兩棟建築的內角（一面牆比另一面凸出 50 cm）：角色控制器的「貼地吸附」
+    // 追人時撞進兩棟建築的內角（一面牆比另一面凸出一點）：角色控制器的「貼地吸附」
     // 會在某一幀把警察往下拉進地面
     let ground = crate::world::ROAD_Y;
-    let lowest = officer_chasing_into_a_corner(0.5, Vec3::new(-0.6, 0.0, -0.4));
-    assert!(lowest > ground - 0.03, "腿底最低 {lowest}（地面 {ground}）");
+    for (step_out, start) in [
+        (0.1, Vec3::new(-0.6, 0.0, -0.4)),
+        (0.4, Vec3::new(-0.3, 0.0, -0.3)),
+    ] {
+        let lowest = officer_chasing_into_a_corner(step_out, start);
+        assert!(
+            lowest > ground - 0.03,
+            "凸出 {step_out} m、從 {start} 起跑：腿底最低 {lowest}（地面 {ground}）"
+        );
+    }
 }

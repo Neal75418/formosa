@@ -106,6 +106,8 @@ pub fn spawn_player_character(
             Collider::capsule_y(COLLIDER_HALF_HEIGHT, COLLIDER_RADIUS),
             KinematicCharacterController {
                 slide: true,
+                // 地圖是平的，不需要往下吸附；跑進建築的內角時，吸附會在某一幀把玩家拉進地面
+                snap_to_ground: None,
                 ..default()
             },
             player,

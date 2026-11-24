@@ -6,6 +6,7 @@ mod components;
 mod constants;
 mod destructible;
 mod destruction_effects;
+mod grounding;
 mod interior;
 mod map_data;
 mod random_events;
@@ -25,6 +26,7 @@ pub use characters::*;
 pub use components::*;
 pub use constants::*;
 pub use destructible::*;
+pub use grounding::settle_grounded_characters;
 pub use interior::*;
 pub use map_data::*;
 pub use random_events::*;
@@ -102,6 +104,11 @@ impl Plugin for WorldPlugin {
             .add_systems(Startup, setup_destructible_visuals)
             // 外牆貼圖、天空盒：不跟遊戲狀態綁定，建築／攝影機一生成就套上
             .add_systems(Update, (apply_building_facades, attach_skybox))
+            // 浮在地面上方的角色放回地面：在各自的移動系統之前
+            .add_systems(
+                PreUpdate,
+                settle_grounded_characters.run_if(in_state(AppState::InGame)),
+            )
             // Update（時間/光照）
             .add_systems(
                 Update,

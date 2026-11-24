@@ -74,7 +74,7 @@ pub fn enemy_spawn_system(
     let distance: f32 = min_spawn_distance
         + rng.random::<f32>() * (timer.spawn_radius - min_spawn_distance).max(5.0);
 
-    let spawn_height = standing_height(enemy_type);
+    let spawn_height = spawn_height(enemy_type);
 
     let spawn_pos = Vec3::new(
         player_pos.x + angle.cos() * distance,
@@ -112,6 +112,15 @@ fn standing_height(enemy_type: EnemyType) -> f32 {
     crate::world::ROAD_Y + half
 }
 
+/// 生成時身體中心的高度：腳離地 2 cm，要比角色控制器的間隙大。一開始就貼著地面的話，
+/// 第一幀還沒有「著地」的回報、照樣往下掉，控制器擋不住，會整個掉進地面
+fn spawn_height(enemy_type: EnemyType) -> f32 {
+    standing_height(enemy_type) + 0.02
+}
+
+/// 比例 1 的人形模型，鞋底在身體中心下方多遠（腳掌在 −0.68、鞋頭的球往下多 0.0196）
+const MODEL_FEET_BELOW_CENTER: f32 = 0.6996;
+
 /// 生成單個敵人（人形模型 - 有關節的完整人體）
 fn spawn_enemy(
     config: &AiConfig,
@@ -131,13 +140,8 @@ fn spawn_enemy(
         EnemyType::Boss => (0.55, 0.30),
     };
 
-    // 身體比例縮放因子
-    let scale = match enemy_type {
-        EnemyType::Gangster => 1.0,
-        EnemyType::Thug | EnemyType::Military => 1.1, // 打手/軍人更壯
-        // Boss 最高大：比例要跟著碰撞體（比 Gangster 大兩成），不然腳碰不到地
-        EnemyType::Boss => 1.2,
-    };
+    // 身體比例縮放因子：跟著碰撞體，讓鞋底剛好落在碰撞體的底（打手、軍人、Boss 比較高大）
+    let scale = (collider_half_height + collider_radius) / MODEL_FEET_BELOW_CENTER;
 
     // 分批插入組件以避免 tuple 大小限制
     let entity = commands
@@ -225,7 +229,11 @@ fn spawn_enemy(
     commands.entity(entity).insert((
         Collider::capsule_y(collider_half_height, collider_radius),
         RigidBody::KinematicPositionBased, // 敵人使用運動學剛體
-        KinematicCharacterController::default(),
+        KinematicCharacterController {
+            // 地圖是平的，不需要往下吸附；跑進建築的內角時，吸附會在某一幀把敵人拉進地面
+            snap_to_ground: None,
+            ..default()
+        },
         CollisionGroups::new(
             COLLISION_GROUP_CHARACTER,
             COLLISION_GROUP_CHARACTER | COLLISION_GROUP_VEHICLE | COLLISION_GROUP_STATIC,
@@ -665,83 +673,5 @@ pub fn enemy_death_system(
 }
 
 #[cfg(test)]
-mod standing_height_tests {
-    use bevy::ecs::system::RunSystemOnce;
-
-    use super::*;
-
-    #[test]
-    fn enemies_spawn_with_their_collider_resting_on_the_ground() {
-        // 每種敵人生成時碰撞體的底和鞋底都貼著地面：碰撞體插在地面裡的話角色控制器不會把它推出來，
-        // 模型比碰撞體短的話腳會懸空
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin))
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Startup, setup_enemy_visuals);
-        app.update();
-        let kinds = [
-            EnemyType::Gangster,
-            EnemyType::Thug,
-            EnemyType::Military,
-            EnemyType::Boss,
-        ];
-        for enemy_type in kinds {
-            app.world_mut()
-                .run_system_once(move |mut commands: Commands, visuals: Res<EnemyVisuals>| {
-                    let mut rng = rand::rng();
-                    spawn_enemy(
-                        &AiConfig::default(),
-                        &mut commands,
-                        &visuals,
-                        Vec3::new(0.0, standing_height(enemy_type), 0.0),
-                        enemy_type,
-                        &mut rng,
-                    );
-                })
-                .unwrap();
-        }
-        app.update();
-        let world = app.world_mut();
-        let roots: Vec<(Entity, f32)> = world
-            .query::<(Entity, &Transform, &Collider)>()
-            .iter(world)
-            .map(|(entity, transform, collider)| {
-                (
-                    entity,
-                    transform.translation.y + collider.raw.compute_local_aabb().mins.y,
-                )
-            })
-            .collect();
-        assert_eq!(roots.len(), kinds.len());
-        let ground = crate::world::ROAD_Y;
-        let meshes = world.resource::<Assets<Mesh>>();
-        for (root, bottom) in roots {
-            assert!((bottom - ground).abs() < 0.03, "碰撞體底在 {bottom}");
-            // 模型看得到的最低點（鞋底）也要在地面上
-            let mut lowest = f32::INFINITY;
-            let mut stack = vec![root];
-            while let Some(entity) = stack.pop() {
-                if let Some(children) = world.get::<Children>(entity) {
-                    stack.extend(children.iter());
-                }
-                let (Some(mesh), Some(global)) = (
-                    world.get::<Mesh3d>(entity),
-                    world.get::<GlobalTransform>(entity),
-                ) else {
-                    continue;
-                };
-                if let Some(positions) = meshes
-                    .get(&mesh.0)
-                    .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
-                    .and_then(bevy::mesh::VertexAttributeValues::as_float3)
-                {
-                    for p in positions {
-                        lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
-                    }
-                }
-            }
-            assert!((lowest - ground).abs() < 0.03, "腳底在 {lowest}");
-        }
-    }
-}
+#[path = "lifecycle_tests.rs"]
+mod tests;

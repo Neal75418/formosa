@@ -272,6 +272,7 @@ fn walking_world() -> (App, Entity, Vec3) {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
         1.0 / 60.0,
     )))
+    .add_systems(PreUpdate, crate::world::settle_grounded_characters)
     .add_systems(
         Update,
         (
@@ -279,10 +280,13 @@ fn walking_world() -> (App, Entity, Vec3) {
             super::super::reactions::pedestrian_hit_response_system,
         ),
     );
+    // 地面：和遊戲一樣的那一塊（薄板，中心與大小取自地圖資料）
+    let ground_layout = crate::world::ximending_layout();
+    let ground_half = ground_layout.ground_collider_half_extents;
     app.world_mut().spawn((
-        Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
+        Transform::from_translation(ground_layout.ground_center),
         RigidBody::Fixed,
-        Collider::cuboid(200.0, 0.5, 200.0),
+        Collider::cuboid(ground_half.x, ground_half.y, ground_half.z),
     ));
     let start = Vec3::new(0.0, WAYPOINT_Y, 0.0);
     app.world_mut()
@@ -338,7 +342,10 @@ fn pedestrian_fleeing_into_a_corner(step_out: f32, start: Vec3) -> f32 {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
         1.0 / 60.0,
     )))
+    .add_systems(PreUpdate, crate::world::settle_grounded_characters)
     .add_systems(Update, pedestrian_movement_system);
+    // 地面用一塊 200×1×200 的厚方塊，不是遊戲那一塊薄板：這組內角幾何是在厚方塊上找到的，
+    // 「貼地吸附」打開時會穩定沉下去（換成薄板就重現不出來）。這是重現下沉用的場地
     app.world_mut().spawn((
         Transform::from_xyz(0.0, crate::world::ROAD_Y - 0.5, 0.0),
         RigidBody::Fixed,

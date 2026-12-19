@@ -12,6 +12,8 @@ Claude Code 在此專案中的工作指引。專題知識按需載入自 `.claud
 | Bevy 架構師 | `.agent/skills/bevy-architect/SKILL.md`      |
 | 遊戲數學與物理  | `.agent/skills/game-math-physicist/SKILL.md` |
 | 資源管理員    | `.agent/skills/asset-manager/SKILL.md`       |
+| 鏡頭系統（引擎無關）  | `.agent/skills/camera-systems/SKILL.md`      |
+| 遊戲手感／juice（引擎無關） | `.agent/skills/game-feel/SKILL.md`           |
 
 ## 專案概述
 

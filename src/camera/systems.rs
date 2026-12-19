@@ -2,13 +2,18 @@
 
 use crate::combat::{CombatState, Enemy, LockOnState, WeaponInventory, WeaponType};
 use crate::core::{
-    CameraSettings, CameraShake, CameraViewMode, CinematicState, GameState, LetterboxBottom,
-    LetterboxTop, RecoilState, FOV_LERP_SPEED, LETTERBOX_ANIM_SPEED, LETTERBOX_HEIGHT_RATIO,
+    rapier_real_to_f32, CameraSettings, CameraShake, CameraViewMode, CinematicState, GameState,
+    LetterboxBottom, LetterboxTop, RecoilState, COLLISION_GROUP_STATIC, FOV_LERP_SPEED,
+    LETTERBOX_ANIM_SPEED, LETTERBOX_HEIGHT_RATIO,
 };
 use crate::player::{CharacterSwitchAnimation, Player, PlayerSprintState};
 use crate::vehicle::{Vehicle, VehicleType};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::{
+    Collider, CollisionGroups, Group, QueryFilter, RapierContext, ReadRapierContext,
+    Real as RapierReal, ShapeCastOptions,
+};
 
 use super::constants::*;
 
@@ -226,6 +231,7 @@ pub fn camera_follow(
             Without<Vehicle>,
         ),
     >,
+    rapier_context: ReadRapierContext,
 ) {
     // 角色切換動畫期間由動畫系統控制攝影機
     if res.switch_anim.is_active() {
@@ -342,7 +348,16 @@ pub fn camera_follow(
     // 攝影機震動偏移
     let shake_offset = res.camera_shake.get_offset(res.time.elapsed_secs());
 
-    let desired_pos = target_pos + offset + shoulder + shake_offset;
+    // 不含震動的理想位置：用來做遮擋掃描（震動不該影響「牆在哪」的判斷）
+    let desired_no_shake = target_pos + offset + shoulder;
+    let desired_pos = desired_no_shake + shake_offset;
+
+    // 遮擋：從玩家胸口往理想位置掃一顆小球，算出不會穿牆的最大距離
+    let focus = target_pos + Vec3::Y * CAMERA_OCCLUSION_FOCUS_HEIGHT;
+    let max_distance = match rapier_context.single() {
+        Ok(rapier) => camera_occlusion_max_distance(&rapier, focus, desired_no_shake),
+        Err(_) => desired_no_shake.distance(focus),
+    };
 
     // 瞄準時使用更快的插值（更緊跟）
     let lerp_speed = if is_aiming {
@@ -350,9 +365,11 @@ pub fn camera_follow(
     } else {
         NORMAL_FOLLOW_LERP_SPEED
     };
-    camera_transform.translation = camera_transform
+    // 先照舊平滑追向理想位置（推遠時自然緩動），再沿焦點方向夾到牆前（被擋時瞬間拉近）
+    let followed = camera_transform
         .translation
         .lerp(desired_pos, lerp_speed * res.time.delta_secs());
+    camera_transform.translation = clamp_camera_distance(focus, followed, max_distance);
 
     // 瞄準時看向角色前方（考慮 pitch 俯仰角）
     let look_target = if is_aiming {
@@ -721,5 +738,54 @@ pub fn cinematic_hud_toggle_system(
     };
     for mut vis in &mut hud_query {
         *vis = target;
+    }
+}
+
+/// 把攝影機沿「焦點→攝影機」方向夾到離焦點不超過 `max_distance`。
+/// 用於第三人稱遮擋：被建築擋住時立刻把攝影機拉到牆前，不改變視線方向。
+/// 焦點與攝影機重合（距離趨近 0）時原樣回傳，避免除以零產生 NaN。
+pub(crate) fn clamp_camera_distance(focus: Vec3, camera: Vec3, max_distance: f32) -> Vec3 {
+    let to_cam = camera - focus;
+    let dist = to_cam.length();
+    if dist <= max_distance || dist < f32::EPSILON {
+        camera
+    } else {
+        focus + to_cam / dist * max_distance
+    }
+}
+
+/// 從焦點往理想攝影機位置掃一顆小球，回傳不會穿牆的最大距離。
+/// 只打靜態物件（建築、牆、路面、街道傢俱），不會打到玩家、NPC、車輛、屍體。
+/// 沒被擋住時回傳理想距離本身。
+pub(crate) fn camera_occlusion_max_distance(
+    rapier: &RapierContext,
+    focus: Vec3,
+    desired: Vec3,
+) -> f32 {
+    let to_cam = desired - focus;
+    let ideal = to_cam.length();
+    if ideal < f32::EPSILON {
+        return ideal;
+    }
+    let dir = to_cam / ideal;
+
+    // 只打「靜態世界幾何」。ONLY_FIXED 是主防線：只收 RigidBody::Fixed（建築、牆、地面），
+    // 把玩家、NPC、車輛、屍體、飛散碎片、交通錐、投擲物等動態/運動學剛體全部排除——
+    // 後者未掛 CollisionGroups 時 membership 預設 = Group::ALL（含 STATIC bit），光靠 group 擋不掉。
+    // group 再要求 STATIC membership 當第二道防線，exclude_sensors 避免被觸發區擋住。
+    let filter = QueryFilter::only_fixed()
+        .groups(CollisionGroups::new(Group::ALL, COLLISION_GROUP_STATIC))
+        .exclude_sensors();
+    let probe = Collider::ball(CAMERA_OCCLUSION_PROBE_RADIUS);
+    let options = ShapeCastOptions {
+        max_time_of_impact: ideal as RapierReal,
+        ..default()
+    };
+
+    match rapier.cast_shape(focus, Quat::IDENTITY, dir, &*probe.raw, options, filter) {
+        // 球心停在離牆面一個探針半徑處，再扣安全邊距；最少保留 MIN_DISTANCE 不貼到焦點
+        Some((_entity, hit)) => (rapier_real_to_f32(hit.time_of_impact) - CAMERA_OCCLUSION_SKIN)
+            .max(CAMERA_OCCLUSION_MIN_DISTANCE),
+        None => ideal,
     }
 }

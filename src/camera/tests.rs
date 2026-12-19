@@ -4,6 +4,7 @@ use super::constants::{
     DISTANCE_MAX, DISTANCE_MIN, DISTANCE_MOUSE_FACTOR, DISTANCE_SCROLL_STEP, PITCH_MAX_INPUT,
     PITCH_MAX_WITH_RECOIL, PITCH_MIN,
 };
+use super::systems::clamp_camera_distance;
 use crate::core::CameraSettings;
 use bevy::prelude::*;
 
@@ -698,4 +699,230 @@ fn cinematic_fly_speed_clamp() {
     // 速度不可高於 100.0
     state.fly_speed = (state.fly_speed + 200.0).clamp(1.0, 100.0);
     assert!((state.fly_speed - 100.0).abs() < f32::EPSILON);
+}
+
+// ============================================================================
+// 遮擋拉近（spring arm）：焦點→攝影機方向的距離夾擠
+// ============================================================================
+
+#[test]
+fn camera_within_allowed_distance_is_left_alone() {
+    // 沒有牆擋在中間（allowed 比理想距離大）時，攝影機位置不動
+    let focus = Vec3::new(0.0, 1.4, 0.0);
+    let camera = focus + Vec3::new(0.0, 0.0, 5.0); // 焦點正後方 5 m
+    let out = clamp_camera_distance(focus, camera, 10.0);
+    assert_eq!(out, camera, "沒擋住就不該改變攝影機位置");
+}
+
+#[test]
+fn camera_beyond_allowed_distance_is_pulled_in_along_the_same_ray() {
+    // 牆在 3 m 處：理想在 18 m 的攝影機要「立刻」被拉到 3 m，方向不變
+    let focus = Vec3::new(0.0, 1.4, 0.0);
+    let camera = focus + Vec3::new(0.0, 0.0, 18.0);
+    let out = clamp_camera_distance(focus, camera, 3.0);
+
+    assert!(
+        (out.distance(focus) - 3.0).abs() < 1e-4,
+        "要貼到牆前 3 m，實際 {}",
+        out.distance(focus)
+    );
+    let dir_in = (camera - focus).normalize();
+    let dir_out = (out - focus).normalize();
+    assert!(
+        dir_in.dot(dir_out) > 0.9999,
+        "拉近不能改變視線方向，dot={}",
+        dir_in.dot(dir_out)
+    );
+}
+
+#[test]
+fn clamp_is_safe_when_focus_equals_camera() {
+    // 退化情形：焦點與攝影機重合，不能回傳 NaN
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    let out = clamp_camera_distance(p, p, 3.0);
+    assert_eq!(out, p);
+    assert!(out.is_finite());
+}
+
+// ============================================================================
+// 遮擋掃描（真 rapier world）：只打靜態物件、被牆擋住就縮短距離
+// ============================================================================
+
+/// 建一個最小的 rapier App，玩家膠囊在原點。回傳 App 供測試再放牆。
+fn occlusion_app() -> App {
+    use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin, RigidBody};
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        TransformPlugin,
+        RapierPhysicsPlugin::<NoUserData>::default(),
+    ))
+    .init_asset::<Mesh>();
+    // 玩家膠囊（CHARACTER 群組）：攝影機掃描是從它身上發出的，不能打到自己
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 0.9, 0.0),
+        RigidBody::KinematicPositionBased,
+        Collider::capsule_y(0.45, 0.25),
+        crate::core::PLAYER_COLLISION_GROUPS,
+    ));
+    app
+}
+
+/// 在 world 裡跑一次遮擋掃描 helper，回傳允許距離
+fn run_occlusion(app: &mut App, focus: Vec3, desired: Vec3) -> f32 {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude::ReadRapierContext;
+    app.world_mut()
+        .run_system_once(move |ctx: ReadRapierContext| {
+            super::systems::camera_occlusion_max_distance(
+                &ctx.single().expect("有 rapier context"),
+                focus,
+                desired,
+            )
+        })
+        .expect("系統跑得起來")
+}
+
+#[test]
+fn occlusion_leaves_full_distance_when_nothing_blocks() {
+    // 沒有任何靜態物件擋住：允許距離等於理想距離
+    let mut app = occlusion_app();
+    for _ in 0..3 {
+        app.update();
+    }
+    let focus = Vec3::new(0.0, 1.4, 0.0);
+    let desired = Vec3::new(0.0, 1.4, 18.0);
+    let max = run_occlusion(&mut app, focus, desired);
+    assert!(
+        (max - 18.0).abs() < 0.01,
+        "沒遮擋應回傳理想距離 18，實際 {max}"
+    );
+}
+
+#[test]
+fn occlusion_pulls_in_for_a_static_wall_but_ignores_the_player() {
+    use bevy_rapier3d::prelude::{Collider, CollisionGroups, Group, RigidBody};
+    // 牆在焦點後方 3 m（STATIC 群組）；掃描從玩家膠囊內部射出
+    let mut app = occlusion_app();
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 1.4, 3.0),
+        RigidBody::Fixed,
+        Collider::cuboid(5.0, 5.0, 0.2),
+        CollisionGroups::new(crate::core::COLLISION_GROUP_STATIC, Group::ALL),
+    ));
+    for _ in 0..3 {
+        app.update();
+    }
+    let focus = Vec3::new(0.0, 1.4, 0.0);
+    let desired = Vec3::new(0.0, 1.4, 18.0);
+    let max = run_occlusion(&mut app, focus, desired);
+    // 被 3 m 的牆擋住 → 落在牆面附近（約 2.5 m）；下界 1.5 遠高於 MIN_DISTANCE 的地板 0.5，
+    // 這樣「若掃描卡在起點的玩家膠囊（toi≈0→地板 0.5）」會讓測試變紅，名實相符地驗到不打玩家。
+    assert!(
+        max > 1.5 && max < 3.0,
+        "應被 3 m 的牆擋住、且不打到玩家自己，實際 {max}"
+    );
+}
+
+// ============================================================================
+// 端到端：camera_follow 在 TPS 模式把被牆擋住的攝影機拉到牆內
+// ============================================================================
+
+#[test]
+fn camera_follow_pulls_the_tps_camera_in_front_of_a_blocking_wall() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude::{
+        Collider, CollisionGroups, Group, NoUserData, RapierPhysicsPlugin, RigidBody,
+    };
+
+    use super::systems::{camera_follow, GameCamera};
+    use crate::combat::{CombatState, LockOnState};
+    use crate::core::{CameraShake, GameState, RecoilState};
+    use crate::player::{CharacterSwitchAnimation, Player};
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        TransformPlugin,
+        RapierPhysicsPlugin::<NoUserData>::default(),
+    ))
+    .init_asset::<Mesh>();
+
+    // 玩家站在原點
+    app.world_mut().spawn((
+        Player::default(),
+        Transform::from_xyz(0.0, 0.0, 0.0),
+        RigidBody::KinematicPositionBased,
+        Collider::capsule_y(0.45, 0.25),
+        crate::core::PLAYER_COLLISION_GROUPS,
+    ));
+    // 牆擋在玩家與理想攝影機位置（正後方 18 m）之間，約 3 m 處
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 1.4, 3.0),
+        RigidBody::Fixed,
+        Collider::cuboid(5.0, 5.0, 0.2),
+        CollisionGroups::new(crate::core::COLLISION_GROUP_STATIC, Group::ALL),
+    ));
+    // 攝影機一開始在牆外的理想位置
+    let camera = app
+        .world_mut()
+        .spawn((GameCamera, Transform::from_xyz(0.0, 0.0, 18.0)))
+        .id();
+
+    for _ in 0..3 {
+        app.update();
+    }
+
+    app.insert_resource(GameState::default())
+        .insert_resource(CameraSettings {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 18.0,
+            ..Default::default()
+        })
+        .insert_resource(CombatState::default())
+        .insert_resource(LockOnState::default())
+        .insert_resource(RecoilState::default())
+        .insert_resource(CameraShake::default())
+        .insert_resource(CharacterSwitchAnimation::default());
+
+    app.world_mut()
+        .run_system_once(camera_follow)
+        .expect("camera_follow 跑得起來");
+
+    let pos = app.world().get::<Transform>(camera).unwrap().translation;
+    let focus = Vec3::new(0.0, super::constants::CAMERA_OCCLUSION_FOCUS_HEIGHT, 0.0);
+    assert!(
+        pos.distance(focus) < 3.0,
+        "被 3 m 的牆擋住時攝影機要被拉到牆內，實際離焦點 {}",
+        pos.distance(focus)
+    );
+}
+
+#[test]
+fn occlusion_ignores_loose_dynamic_debris() {
+    use bevy_rapier3d::prelude::{Collider, RigidBody};
+    // 未分組的動態碎片擋在焦點與理想位置之間：不該擋鏡頭。
+    // rapier 對沒掛 CollisionGroups 的 collider 預設 membership = Group::ALL（含 STATIC bit），
+    // 所以不能只靠 group 過濾；要靠「只打 Fixed 剛體」把飛散碎片、交通錐、投擲物排除。
+    let mut app = occlusion_app();
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 1.4, 3.0),
+        RigidBody::Dynamic,
+        Collider::cuboid(0.3, 0.3, 0.3),
+    ));
+    for _ in 0..3 {
+        app.update();
+    }
+    let focus = Vec3::new(0.0, 1.4, 0.0);
+    let desired = Vec3::new(0.0, 1.4, 18.0);
+    let max = run_occlusion(&mut app, focus, desired);
+    assert!(
+        (max - 18.0).abs() < 0.01,
+        "動態碎片（未分組）不該擋鏡頭，實際 {max}"
+    );
 }

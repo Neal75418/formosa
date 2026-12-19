@@ -39,3 +39,14 @@ pub const CINEMATIC_PITCH_LIMIT: f32 = 1.4;
 pub const LOCK_ON_LOOK_BLEND: f32 = 0.3;
 /// 鎖定目標 Y 偏移
 pub const LOCK_ON_Y_OFFSET: f32 = 1.0;
+
+// ===== 第三人稱遮擋（spring arm）=====
+
+/// 遮擋探針球半徑（公尺）：用球體掃描而非射線，避免轉角處近裁面穿幫
+pub const CAMERA_OCCLUSION_PROBE_RADIUS: f32 = 0.2;
+/// 貼牆時再往內縮的安全邊距（公尺）
+pub const CAMERA_OCCLUSION_SKIN: f32 = 0.1;
+/// 被完全擋住時攝影機離焦點的最小距離（公尺）
+pub const CAMERA_OCCLUSION_MIN_DISTANCE: f32 = 0.5;
+/// 遮擋掃描的焦點高度（從玩家原點往上到胸口，公尺）
+pub const CAMERA_OCCLUSION_FOCUS_HEIGHT: f32 = 1.4;

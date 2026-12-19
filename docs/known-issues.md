@@ -137,3 +137,4 @@
 | 小地圖、大地圖上標記的夾範圍是手算的；按 +／− 只改小地圖框大小，不改比例 | `minimap.rs`、`gps_navigation.rs` 寫死的數字（投影的比例與置中已改由地圖邊界推算） | 開發者 |
 | 地圖資料「兩條路沒有交會」的錯誤訊息，沒說是哪一條路搆不到 | 訊息只列兩個路名 | 開發者 |
 | 每個路名只能有一個位置和寬度 | 同名路段的方向、位置、寬度不一致時，讀檔會報錯擋下 | 開發者 |
+| BRP 改不到時間和天氣：要拍指定時段的截圖，得暫改 `WorldTime::default()` 的 `hour`、重新編譯，截完再改回 | `WorldTime`（`core/resources.rs`）、`WeatherState`（`core/weather.rs`）只 derive `Resource`，沒有 `Reflect`，BRP 的 `world.mutate_resources` 找不到它們。加 `Reflect` 與 `#[reflect(Resource)]`（`WeatherType` 也要加 `Reflect`）就好，Bevy 預設功能會自動註冊。改進去的 `hour` 會留住：`update_world_time` 每幀只從現值往前加，另一個寫入點只在讀檔。天氣直接改欄位後，雨、霧等畫面會不會跟上沒追 | 便宜可修 |

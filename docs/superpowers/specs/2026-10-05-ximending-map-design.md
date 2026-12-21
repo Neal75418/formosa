@@ -195,7 +195,7 @@
 
 - 本文件
 - 規劃圖：`assets/2026-10-05-ximending-compare.png`、`assets/2026-10-05-ximending-plan.png`
-- 產生腳本 `tools/map/ximending_osm.py`：下載 OSM（或用 `--osm` 讀已下載的檔）、轉正、量路寬、壓縮，輸出版面 JSON（路段、號誌、無名徒步區、地標、統計）與規劃圖；本文件第一到三節的數字都來自它的輸出
+- 產生腳本 `tools/map/ximending_osm.py`：下載 OSM（或用 `--osm` 讀已下載的檔）、轉正、量路寬、壓縮，輸出版面 JSON（路段、號誌、徒步廣場、地標、統計）與規劃圖；本文件第一到三節的數字都來自它的輸出
 
 **授權**
 

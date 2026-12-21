@@ -623,8 +623,9 @@ mod tests {
         // 地標正面那面牆的兩端再往外 1 m、朝街上；牆角旁邊被別的建築接住的那一端沒有
         let layout = ximending_layout();
         let covers = building_corner_covers(&layout);
-        // 8 棟地標 16 個牆角裡，被接住的有 5 個：紅樓西端、in87 影城兩端、派出所兩端
-        assert_eq!(covers.len(), 11, "{covers:?}");
+        // 8 棟地標 16 個牆角裡，被接住的有 4 個：in87 影城兩端、派出所兩端
+        //（紅樓西端外面原本是西寧南路的街屋，現在是紅樓四周的廣場，牆角露在外面）
+        assert_eq!(covers.len(), 12, "{covers:?}");
         // 萬年大樓朝東：東牆 X −76.8，牆從 Z 7.2 到 27.9。北端外面是峨嵋街，牆角露在外面
         assert!(
             covers
@@ -640,9 +641,9 @@ mod tests {
                 .map(|b| b.name.as_str());
             assert_eq!(neighbour, None, "({x}, {z}) 的牆角被擋住了");
         }
-        // 西門紅樓朝北（北牆 Z 92.9，牆從 X −50 到 9.6）：西端接著別的建築、不設；東端露在外面、有
+        // 西門紅樓朝北（北牆 Z 92.9，牆從 X −50 到 9.6）：西端外面是紅樓四周的廣場、東端本來就露在外面，兩端都有
         assert!(
-            !covers
+            covers
                 .iter()
                 .any(|cover| close(*cover, (-51.0, 92.9, Vec3::NEG_Z))),
             "{covers:?}"

@@ -390,10 +390,16 @@ fn points_of_interest_are_walkable() {
     }
 }
 
+/// 格子和矩形重疊的部分兩個方向都超過 1 mm
+fn cell_overlaps(cell: Rect, rect: Rect) -> bool {
+    let overlap = rect.intersect(cell);
+    overlap.width() > 1e-3 && overlap.height() > 1e-3
+}
+
 #[test]
-fn walkable_cells_overlap_a_road_and_are_not_centred_inside_a_building() {
-    // 一格只要和某段路面有重疊就可走；例外是中心落在建築裡的格子（只碰到一點路面、其餘都在緊貼立面線的
-    // 建築裡），行人走那一格會走進牆裡，所以不可走。完全不碰路面的格子也不可走
+fn walkable_cells_overlap_a_road_or_plaza_and_are_not_centred_inside_a_building() {
+    // 一格只要和某段路面或某塊廣場有重疊就可走；例外是中心落在建築裡的格子（只碰到一點路面、其餘都在緊貼立面線的
+    // 建築裡），行人走那一格會走進牆裡，所以不可走。路面和廣場都不碰的格子也不可走
     let app = built_world();
     let layout = layout_of(&app);
     let grid = app.world().resource::<PathfindingGrid>();
@@ -403,10 +409,11 @@ fn walkable_cells_overlap_a_road_and_are_not_centred_inside_a_building() {
         for gx in 0..grid.width {
             let center = xz(grid.grid_to_world(gx, gz));
             let cell = Rect::from_center_size(center, Vec2::splat(grid.cell_size));
-            let on_road = layout.segments.iter().any(|seg| {
-                let overlap = segment_rect(seg).intersect(cell);
-                overlap.width() > 1e-3 && overlap.height() > 1e-3
-            });
+            let on_road = layout
+                .segments
+                .iter()
+                .any(|seg| cell_overlaps(cell, segment_rect(seg)))
+                || layout.plazas.iter().any(|p| cell_overlaps(cell, p.rect));
             let mut solid = layout.buildings.iter().chain(&layout.street_buildings);
             let in_building = solid.any(|building| {
                 let rect = building.rect();
@@ -434,6 +441,15 @@ fn reachable_cells(
     grid: &PathfindingGrid,
     start: Vec3,
 ) -> std::collections::HashSet<(usize, usize)> {
+    reachable_cells_where(grid, start, |_, _| true)
+}
+
+/// 同 [`reachable_cells`]，但只走 allowed 也允許的格子
+fn reachable_cells_where(
+    grid: &PathfindingGrid,
+    start: Vec3,
+    allowed: impl Fn(usize, usize) -> bool,
+) -> std::collections::HashSet<(usize, usize)> {
     let mut seen = std::collections::HashSet::new();
     let Some(first) = grid.world_to_grid(start) else {
         return seen;
@@ -448,12 +464,61 @@ fn reachable_cells(
             (x, z + 1),
         ];
         for next in neighbours {
-            if grid.is_walkable(next.0, next.1) && seen.insert(next) {
+            if grid.is_walkable(next.0, next.1) && allowed(next.0, next.1) && seen.insert(next) {
                 queue.push(next);
             }
         }
     }
     seen
+}
+
+#[test]
+fn the_hanzhong_diagonal_is_walkable_from_emei_to_chengdu_on_plaza_cells_only() {
+    // 漢中街過了峨嵋街斜著接到成都路的那一段是一串廣場矩形：只走碰到廣場的格子，從峨嵋街南緣走得到成都路北緣
+    let app = built_world();
+    let layout = layout_of(&app);
+    let grid = app.world().resource::<PathfindingGrid>();
+    let edge = |street: &str, pick: fn(Rect) -> f32| -> Vec<f32> {
+        let segs = layout.segments.iter().filter(|seg| seg.street == street);
+        segs.map(|seg| pick(segment_rect(seg))).collect()
+    };
+    let steps: Vec<Rect> = layout
+        .plazas
+        .iter()
+        .filter(|p| p.owner == "漢中街斜段" && p.fill == 0)
+        .map(|p| p.rect)
+        .collect();
+    let first = steps
+        .iter()
+        .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("有斜段");
+    let last = steps
+        .iter()
+        .max_by(|a, b| a.max.y.total_cmp(&b.max.y))
+        .expect("有斜段");
+    let near = |values: &[f32], z: f32| values.iter().any(|v| (v - z).abs() < 0.01);
+    assert!(
+        near(&edge("峨嵋街", |r| r.max.y), first.min.y),
+        "{first:?} 沒接到峨嵋街"
+    );
+    assert!(
+        near(&edge("成都路", |r| r.min.y), last.max.y),
+        "{last:?} 沒接到成都路"
+    );
+    let start = Vec3::new(first.center().x, 0.0, first.min.y + 0.25);
+    let goal = Vec3::new(last.center().x, 0.0, last.max.y - 0.25);
+    let on_plaza = |gx: usize, gz: usize| {
+        let cell =
+            Rect::from_center_size(xz(grid.grid_to_world(gx, gz)), Vec2::splat(grid.cell_size));
+        layout.plazas.iter().any(|p| cell_overlaps(cell, p.rect))
+    };
+    let reachable = reachable_cells_where(grid, start, on_plaza);
+    let goal_cell = grid.world_to_grid(goal).expect("在網格裡");
+    assert!(
+        reachable.contains(&goal_cell),
+        "走得到 {} 格，沒到成都路",
+        reachable.len()
+    );
 }
 
 #[test]
@@ -634,9 +699,10 @@ fn road_layers_stack_in_a_fixed_order() {
         expected.windows(2).all(|pair| pair[0] < pair[1]),
         "{expected:?}"
     );
-    // 窄條只出現在人行道那一層：路緣石、分隔島和人行道同高，蓋過斑馬線與積水
+    // 窄條只出現在人行道與鋪面兩層：路緣石、分隔島和人行道同高，蓋過斑馬線與積水；
+    // 鋪面那一層的是徒步廣場的補縫（只補到 6 m，最窄 0.05 m），已經扣掉路，不會蓋到路上的東西
     strips.sort_unstable();
-    assert_eq!(strips, [expected[2]], "窄條的高度（0.1 mm）");
+    assert_eq!(strips, [expected[2], expected[3]], "窄條的高度（0.1 mm）");
     // 標線都在柏油上面、人行道下面；斑馬線蓋在車道標線上面
     assert!(
         lowest_marking > ROAD_Y + 0.002,
@@ -655,8 +721,8 @@ fn every_road_surface_and_marking_is_built_where_the_layout_puts_it() {
         SurfaceKind, LANE_LINE_TOP, MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT,
     };
     use std::collections::HashMap;
-    // 拼出來的每塊路面、每條標線都要生成一片 mesh：水平範圍一樣（取到 mm），頂面在它那一種的高度
-    // （取到 0.1 mm）：柏油、人行道與路緣石與分隔島、鋪面；標線頂面在柏油上 LANE_LINE_TOP
+    // 拼出來的每塊路面、每條標線、每塊徒步廣場都要生成一片 mesh：水平範圍一樣（取到 mm），頂面在它那一種的高度
+    // （取到 0.1 mm）：柏油、人行道與路緣石與分隔島、鋪面（徒步街與廣場）；標線頂面在柏油上 LANE_LINE_TOP
     #[allow(clippy::cast_possible_truncation)]
     let key = |rect: Rect, top: f32| {
         let mm = |v: f32| (f64::from(v) * 1000.0).round() as i64;
@@ -685,6 +751,16 @@ fn every_road_surface_and_marking_is_built_where_the_layout_puts_it() {
     for marking in layout.lane_markings() {
         *expected
             .entry(key(marking.rect, ROAD_Y + LANE_LINE_TOP))
+            .or_default() += 1;
+    }
+    assert!(
+        layout.plazas.len() > 8,
+        "只有 {} 塊廣場",
+        layout.plazas.len()
+    );
+    for plaza in &layout.plazas {
+        *expected
+            .entry(key(plaza.rect, ROAD_Y + PAVING_LIFT))
             .or_default() += 1;
     }
     let world = app.world_mut();

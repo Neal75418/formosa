@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 
 use crate::world::{
-    centerline_points, curb_points, nearest_on_street, MapLayout, RoadKind, RoadSegmentSpec,
+    centerline_points, curb_points, nearest_on, segment_rect, MapLayout, RoadKind, RoadSegmentSpec,
 };
 
 // ============================================================================
@@ -165,12 +165,23 @@ impl PointsOfInterest {
         let ground = |p: Vec2| Vec3::new(p.x, POI_Y, p.y);
         let segments = &layout.segments;
         let is_pedestrian = |seg: &RoadSegmentSpec| seg.kind == RoadKind::Pedestrian;
-        // 地標正面外、落在路面上的點
+        // 地標正面外、落在走得到的地方（路面或徒步廣場，退縮地標的前庭也是廣場）的點
+        let walkable: Vec<Rect> = segments
+            .iter()
+            .map(segment_rect)
+            .chain(layout.plazas.iter().map(|plaza| plaza.rect))
+            .collect();
         let landmark_fronts = |distance: f32| -> Vec<Vec3> {
             layout
                 .buildings
                 .iter()
-                .map(|b| ground(nearest_on_street(b.front_point(distance), segments, 1.0)))
+                .map(|b| {
+                    ground(nearest_on(
+                        b.front_point(distance),
+                        walkable.iter().copied(),
+                        1.0,
+                    ))
+                })
                 .collect()
         };
         // 公車站：成都路北側人行道，兩個街廓的中段
@@ -341,6 +352,34 @@ impl ShelterSeeker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_back_landmarks_have_their_photo_spot_and_entrance_at_the_door() {
+        // 紅樓、天后宮、派出所退縮在街廓裡，正面前是前庭（徒步廣場、走得到）：拍照點在正面外 6 m、
+        // 躲雨點在門口 1.5 m，不會被拉到 9～17 m 外最近的路面上
+        let layout = crate::world::ximending_layout();
+        let pois = PointsOfInterest::for_map(&layout);
+        let entrances: Vec<Vec3> = pois
+            .shelters
+            .iter()
+            .filter(|s| s.shelter_type == ShelterType::Building)
+            .map(|s| s.position)
+            .collect();
+        assert_eq!(entrances.len(), layout.buildings.len());
+        for name in ["西門紅樓", "台北天后宮", "西門町派出所"] {
+            let k = layout
+                .buildings
+                .iter()
+                .position(|b| b.name == name)
+                .unwrap();
+            let at = |distance: f32| {
+                let p = layout.buildings[k].front_point(distance);
+                Vec3::new(p.x, POI_Y, p.y)
+            };
+            assert_eq!(pois.photo_spots[k], at(PHOTO_SPOT_DISTANCE), "{name}");
+            assert_eq!(entrances[k], at(ENTRANCE_DISTANCE), "{name}");
+        }
+    }
 
     // --- BehaviorType ---
 

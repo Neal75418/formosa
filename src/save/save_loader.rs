@@ -62,8 +62,7 @@ pub fn handle_load_events(
 }
 
 /// 舊地圖的存檔搬到新地圖：玩家回出生點（步行）、已破壞物件清單丟掉——舊座標與舊編號在新地圖上
-/// 都對不上；金錢、武器、任務進度等其餘內容照用。
-/// 同一張地圖、但站立高度還是舊值的存檔，只把玩家的高度拉到路面上
+/// 都對不上；金錢、武器、任務進度等其餘內容照用
 pub(super) fn migrate_old_map_save(mut data: SaveData, spawn: Vec3) -> SaveData {
     if data.version < MAP_REBUILD_SAVE_VERSION {
         info!(
@@ -75,10 +74,6 @@ pub(super) fn migrate_old_map_save(mut data: SaveData, spawn: Vec3) -> SaveData 
         data.player.in_vehicle = false;
         data.player.current_vehicle_id = None;
         data.world.destroyed_object_ids.clear();
-    }
-    if data.version < GROUND_LEVEL_SAVE_VERSION {
-        // 位置不動，只把高度拉到至少站在路面上
-        data.player.position[1] = data.player.position[1].max(crate::world::PLAYER_RESPAWN_Y);
     }
     data
 }

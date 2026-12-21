@@ -32,6 +32,7 @@ pub(super) const TEST_OSM: &str = r#"(
         (id: "w1", rect: (min_x: 60.0, max_x: 78.0, min_z: -40.0, max_z: -28.0), levels: Some(5)),
         (id: "w2", rect: (min_x: 62.0, max_x: 70.0, min_z: 10.0, max_z: 24.0), levels: None),
     ],
+    plazas: [],
 )"#;
 
 /// 測試地圖的自創內容

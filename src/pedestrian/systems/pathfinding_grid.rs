@@ -61,8 +61,8 @@ fn block_cells_centered_in(grid: &mut PathfindingGrid, rect: Rect) {
     }
 }
 
-/// 初始化 A* 尋路網格：範圍取自地圖資料，路網的每一段路面都可通行；
-/// 只碰到一點路面、中心卻落在建築裡的格子除外（走那一格會走進牆裡）
+/// 初始化 A* 尋路網格：範圍取自地圖資料，路網的每一段路面與每一塊徒步廣場都可通行；
+/// 只碰到一點路面或廣場、中心卻落在建築裡的格子除外（走那一格會走進牆裡）
 pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
     let spec = layout.grid;
     let mut grid = PathfindingGrid {
@@ -75,6 +75,10 @@ pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
     for seg in &layout.segments {
         let road = segment_rect(seg);
         mark_rect_walkable(&mut grid, road.min.x, road.max.x, road.min.y, road.max.y);
+    }
+    for plaza in &layout.plazas {
+        let r = plaza.rect;
+        mark_rect_walkable(&mut grid, r.min.x, r.max.x, r.min.y, r.max.y);
     }
     for building in layout.solid_buildings() {
         block_cells_centered_in(&mut grid, building.rect());

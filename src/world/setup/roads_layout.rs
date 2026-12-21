@@ -1,4 +1,4 @@
-//! 道路網格佈局：照拼路面的結果生成每一塊路面與標線
+//! 道路網格佈局：照拼路面的結果生成每一塊路面與標線，再鋪上徒步廣場
 
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -30,7 +30,7 @@ struct SurfaceLook {
     tile: f32,
 }
 
-/// 道路材質與路面、標線生成
+/// 道路材質與路面、標線、徒步廣場生成
 pub(super) fn setup_roads(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
@@ -89,6 +89,16 @@ pub(super) fn setup_roads(
         commands.spawn((
             Mesh3d(meshes.add(world_tiled_plane(surface.rect, look.tile))),
             MeshMaterial3d(look.material),
+            Transform::from_xyz(centre.x, ROAD_Y + look.lift, centre.y),
+        ));
+    }
+    // 徒步廣場鋪和徒步街一樣的鋪面；佈局排的時候已經扣掉路，不會和路面重疊
+    let look = surface_look(SurfaceKind::Paving);
+    for plaza in &layout.plazas {
+        let centre = plaza.rect.center();
+        commands.spawn((
+            Mesh3d(meshes.add(world_tiled_plane(plaza.rect, look.tile))),
+            MeshMaterial3d(look.material.clone()),
             Transform::from_xyz(centre.x, ROAD_Y + look.lift, centre.y),
         ));
     }

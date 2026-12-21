@@ -94,6 +94,7 @@ fn outlines_narrower_than_two_bays_are_not_anchors() {
         ],
         &one_street(),
         &[],
+        &[],
     );
     // 6.4 × 9.5 取整開間是 6 × 9：正面（北邊，貼著立面線）不動，進深從背面縮
     assert_eq!(
@@ -109,7 +110,12 @@ fn outlines_narrower_than_two_bays_are_not_anchors() {
 #[test]
 fn anchors_are_cut_back_to_the_facade_line() {
     // 輪廓伸進路面 2 m：裁到立面線，剩下的進深 16 取 15
-    let lots = place_anchors(&[outline("壓路", 0.0, 3.0, 12.0, 21.0)], &one_street(), &[]);
+    let lots = place_anchors(
+        &[outline("壓路", 0.0, 3.0, 12.0, 21.0)],
+        &one_street(),
+        &[],
+        &[],
+    );
     assert_eq!(rects(&lots), [("壓路", Rect::new(0.0, 5.0, 12.0, 20.0))]);
 }
 
@@ -122,6 +128,7 @@ fn bigger_outlines_go_first_and_later_ones_give_way_along_the_smaller_overlap() 
             outline("大", 0.0, 5.0, 30.0, 35.0),
         ],
         &one_street(),
+        &[],
         &[],
     );
     assert_eq!(
@@ -142,6 +149,7 @@ fn same_sized_outlines_are_placed_in_id_order() {
             outline("w10", 0.0, 5.0, 12.0, 17.0),
         ],
         &one_street(),
+        &[],
         &[],
     );
     assert_eq!(
@@ -165,6 +173,7 @@ fn an_outline_covered_by_something_already_there_is_dropped() {
         ],
         &one_street(),
         &[landmark],
+        &[],
     );
     assert_eq!(rects(&lots), [("旁邊", Rect::new(40.0, 5.0, 52.0, 17.0))]);
 }
@@ -180,6 +189,7 @@ fn trimmed_anchor_keeps_the_side_that_touches_its_neighbour() {
         ],
         &one_street(),
         &[neighbour],
+        &[],
     );
     assert_eq!(
         rects(&lots),
@@ -225,7 +235,7 @@ fn tagged_floors_are_kept_and_untagged_ones_follow_the_street_they_face() {
     outlines.extend(untagged("徒步", 105.0));
     outlines.extend(untagged("大道", 320.0));
     outlines.extend(untagged("巷內", 180.0));
-    let lots = place_anchors(&outlines, &segments, &[]);
+    let lots = place_anchors(&outlines, &segments, &[], &[]);
     assert_eq!(lots.len(), 82);
     let floors_of = |prefix: &str| -> Vec<u32> {
         lots.iter()
@@ -269,7 +279,7 @@ fn tagged_floors_are_kept_and_untagged_ones_follow_the_street_they_face() {
         "{floors_by_colour:?}"
     );
     // 同樣的輸入每次結果都一樣
-    assert_eq!(lots, place_anchors(&outlines, &segments, &[]));
+    assert_eq!(lots, place_anchors(&outlines, &segments, &[], &[]));
 }
 
 // ============================================================================
@@ -722,11 +732,12 @@ fn ximending_street_buildings_do_not_overlap_anything() {
             );
         }
     }
-    // 棟數釘住：擺放規則或資料一改，這裡會跟著變（錨點的編號是 OpenStreetMap 的 w…／r…）
+    // 棟數釘住：擺放規則或資料一改，這裡會跟著變（錨點的編號是 OpenStreetMap 的 w…／r…；
+    // 其餘是沿街與沿廣場的街屋）
     let anchors = layout
         .street_buildings
         .iter()
         .filter(|b| b.name.starts_with('w') || b.name.starts_with('r'))
         .count();
-    assert_eq!((anchors, rects.len() - anchors), (130, 259));
+    assert_eq!((anchors, rects.len() - anchors), (129, 241));
 }

@@ -345,4 +345,27 @@
         (id: "w1473586752", rect: (min_x: -268.8, max_x: -264.9, min_z: -32.2, max_z: -27.7), levels: None),
         (id: "w1473586753", rect: (min_x: -267.8, max_x: -263.9, min_z: -22.8, max_z: -18.2), levels: None),
     ],
+    // 徒步廣場：id 是 OSM 的 way 編號（漢中街斜段除外），name 是 OSM 標的名稱（沒標是 None）。
+    // OSM 的徒步區面與廣場取外接矩形；漢中街斜段是 OSM 折線兩側各半個路寬的路面，從峨嵋街南側立面線到
+    // 成都路北側立面線每 6 m 一列（列的上下緣和路緣一樣照實寫到 0.05 m）
+    plazas: [
+        (id: "w222078687", name: None, rects: [(min_x: 35.2, max_x: 75.4, min_z: 40.6, max_z: 61.9)]),
+        (id: "w222080304", name: None, rects: [(min_x: -57.9, max_x: 9.7, min_z: 89.2, max_z: 129.9)]),
+        (id: "w232326526", name: None, rects: [(min_x: 39.7, max_x: 78.3, min_z: 81.2, max_z: 97.0)]),
+        (id: "w281128895", name: None, rects: [(min_x: -169.1, max_x: -152.4, min_z: -30.2, max_z: -5.1)]),
+        (id: "w453295747", name: None, rects: [(min_x: 12.2, max_x: 33.8, min_z: 74.2, max_z: 97.0)]),
+        (id: "w522076066", name: Some("約會廣場"), rects: [(min_x: -111.5, max_x: -103.5, min_z: -139.0, max_z: -88.0)]),
+        (id: "w527996173", name: None, rects: [(min_x: 14.2, max_x: 31.6, min_z: 45.7, max_z: 62.1)]),
+        (id: "漢中街斜段", name: None, rects: [
+            (min_x: -4.1, max_x: 16.2, min_z: 6.5, max_z: 12.5),
+            (min_x: 0.0, max_x: 22.2, min_z: 12.5, max_z: 18.5),
+            (min_x: 6.0, max_x: 28.2, min_z: 18.5, max_z: 24.5),
+            (min_x: 11.9, max_x: 34.1, min_z: 24.5, max_z: 30.5),
+            (min_x: 17.9, max_x: 38.5, min_z: 30.5, max_z: 36.5),
+            (min_x: 23.9, max_x: 40.4, min_z: 36.5, max_z: 42.5),
+            (min_x: 28.5, max_x: 41.3, min_z: 42.5, max_z: 48.5),
+            (min_x: 29.8, max_x: 41.3, min_z: 48.5, max_z: 54.5),
+            (min_x: 29.8, max_x: 41.3, min_z: 54.5, max_z: 61.85),
+        ]),
+    ],
 )

@@ -52,13 +52,10 @@ impl Default for SaveData {
 }
 
 /// 當前存檔版本
-pub const SAVE_VERSION: u32 = 6;
+pub const SAVE_VERSION: u32 = 7;
 
 /// 地圖上次大改的存檔版本：比它舊的存檔，玩家位置可能落在新蓋的建築裡，已破壞物件的編號也可能對不上
-pub const MAP_REBUILD_SAVE_VERSION: u32 = 5;
-
-/// 站立高度改成以路面為基準的存檔版本：比它舊的存檔，玩家的高度是插在地面裡的舊值
-pub const GROUND_LEVEL_SAVE_VERSION: u32 = 6;
+pub const MAP_REBUILD_SAVE_VERSION: u32 = 7;
 
 /// 玩家存檔資料
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

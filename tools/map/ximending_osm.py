@@ -92,6 +92,10 @@ LANDMARK_POIS = {
     "6號彩虹": "6號彩虹/Rainbow Six", "國賓大戲院": "國賓大戲院", "真善美劇院": "真善美劇院", "刺青店（大龍）": "大龍紋身刺青",
 }
 ATTRIBUTION = "地圖資料 © OpenStreetMap contributors（ODbL）"
+DIAGONAL_WAY = "w227827178"  # OSM 的漢中街：過了峨嵋街以後斜著接到成都路
+DIAGONAL_ID = "漢中街斜段"
+DIAGONAL_STEP = 6.0  # 斜段每一列的高：45° 的斜線一階兩邊都約 6 m，是一間街屋最小的面寬
+DIAGONAL_SAMPLE = 0.01  # 算斜段路面時沿折線取樣的間距
 
 
 def to_local(lat, lon):
@@ -347,20 +351,17 @@ def build_layout(meta, pois, ways, buildings, signals):
         seg["x" if axis == 1 else "z"] = (fx if axis == 1 else fz)(real[name])
         segments.append(seg)
     signals_out = classify_signals(signals, segments, fx, fz, (gx0, gx1, gz0, gz1))
-    unnamed = []
-    for t, pts in ways:
-        if t.get("highway") == "pedestrian" and not t.get("name") and len(pts) > 1:
-            g = [game(q) for q in pts]
-            xs, zs = [q[0] for q in g], [q[1] for q in g]
-            if gx0 <= min(xs) and max(xs) <= gx1 and gz0 <= min(zs) and max(zs) <= gz1:
-                unnamed.append([round(min(xs)), round(max(xs)), round(min(zs)), round(max(zs))])
+    plazas = plaza_areas(ways, game, (gx0, gx1, gz0, gz1))
+    diagonal = diagonal_steps(ways, game, segments)
+    if diagonal:
+        plazas.append(diagonal)
     layout = {
         "attribution": ATTRIBUTION,
         "source": meta,
         "bounds": {"min_x": gx0, "max_x": gx1, "min_z": gz0, "max_z": gz1},
         "segments": segments,
         "signals": signals_out,
-        "unnamed_pedestrian_areas": unnamed,
+        "plazas": plazas,
         "landmarks": {},
     }
     for label, osm_name in LANDMARK_WAYS.items():
@@ -404,6 +405,56 @@ def build_layout(meta, pois, ways, buildings, signals):
                 stats["hanzhong_red_house_x_scale"] = round((rh["rect"][1] - rh["rect"][0]) / (max(xs) - min(xs)), 2)
                 break
     return layout, stats, game
+
+
+def plaza_areas(ways, game, bounds):
+    """OSM 的徒步區面（highway=pedestrian 加 area=yes）與廣場（place=square）：封閉的 way 取外接矩形、裁到邊界，
+    裁完取到 0.1 m 後是空的就不要；依 way 編號排，輸出順序每次都一樣"""
+    x0, x1, z0, z1 = bounds
+    out = []
+    for tags, pts in ways:
+        is_area = (tags.get("highway") == "pedestrian" and tags.get("area") == "yes") or tags.get("place") == "square"
+        if not is_area or len(pts) < 4 or pts[0] != pts[-1]:
+            continue
+        g = [game(q) for q in pts]
+        xs, zs = [q[0] for q in g], [q[1] for q in g]
+        rect = [max(min(xs), x0), min(max(xs), x1), max(min(zs), z0), min(max(zs), z1)]
+        if float(ron_num(rect[0])) < float(ron_num(rect[1])) and float(ron_num(rect[2])) < float(ron_num(rect[3])):
+            out.append({"id": tags["@id"], "name": tags.get("name"), "rects": [rect]})
+    return sorted(out, key=lambda p: int(p["id"][1:]))
+
+
+def diagonal_steps(ways, game, segments):
+    """漢中街斜段：從峨嵋街南側立面線到成都路北側立面線每 6 m 切一列，每一列取路面落在這一列的外包矩形；
+    路面＝OSM 折線兩側各半個漢中街路寬（折線往外半個路寬以內的點，沿折線每 1 cm 取樣）。最後一列不到 3 m 時併進前一列。
+    立面線用資料檔裡的中線（取到 0.1 m）± 半個路寬，和路段接到路緣的算法一樣"""
+    line = next(([game(q) for q in pts] for t, pts in ways if t["@id"] == DIAGONAL_WAY), None)
+    if line is None:
+        print(f"⚠️ 找不到漢中街斜段（{DIAGONAL_WAY}）")
+        return None
+    seg = {s["name"]: s for s in segments}
+    top = round(seg["峨嵋街"]["z"], 1) + seg["峨嵋街"]["width"] / 2
+    bottom = round(seg["成都路"]["z"], 1) - seg["成都路"]["width"] / 2
+    half = seg["漢中街"]["width"] / 2
+    samples = []
+    for (ax, az), (bx, bz) in zip(line, line[1:]):
+        n = max(1, math.ceil(math.dist((ax, az), (bx, bz)) / DIAGONAL_SAMPLE))
+        samples += [(ax + (bx - ax) * k / n, az + (bz - az) * k / n) for k in range(n)]
+    samples.append(line[-1])
+    rows, z0 = [], top
+    while z0 < bottom - 1e-6:
+        z1 = min(z0 + DIAGONAL_STEP, bottom)
+        if bottom - z1 < DIAGONAL_STEP / 2:
+            z1 = bottom
+        xs = []
+        for x, z in samples:
+            dz = 0.0 if z0 <= z <= z1 else min(abs(z - z0), abs(z - z1))
+            if dz < half:
+                w = math.sqrt(half * half - dz * dz)
+                xs += [x - w, x + w]
+        rows.append([min(xs), max(xs), z0, z1])
+        z0 = z1
+    return {"id": DIAGONAL_ID, "name": None, "rects": rows}
 
 
 def classify_signals(signals, segments, fx, fz, bounds):
@@ -716,6 +767,23 @@ def ron_text(layout):
     ]
     for b in layout["buildings"]:
         out.append(f'        (id: "{b["id"]}", rect: {ron_rect(*b["rect"])}, levels: {ron_levels(b["levels"])}),')
+    out += [
+        "    ],",
+        "    // 徒步廣場：id 是 OSM 的 way 編號（漢中街斜段除外），name 是 OSM 標的名稱（沒標是 None）。",
+        "    // OSM 的徒步區面與廣場取外接矩形；漢中街斜段是 OSM 折線兩側各半個路寬的路面，從峨嵋街南側立面線到",
+        "    // 成都路北側立面線每 6 m 一列（列的上下緣和路緣一樣照實寫到 0.05 m）",
+        "    plazas: [",
+    ]
+    for p in layout["plazas"]:
+        name = f'Some("{p["name"]}")' if p["name"] else "None"
+        if p["id"] == DIAGONAL_ID:
+            out.append(f'        (id: "{p["id"]}", name: {name}, rects: [')
+            for x0, x1, z0, z1 in p["rects"]:
+                out.append(f"            (min_x: {ron_num(x0)}, max_x: {ron_num(x1)}, min_z: {ron_curb(z0)}, max_z: {ron_curb(z1)}),")
+            out.append("        ]),")
+        else:
+            rects = ", ".join(ron_rect(*r) for r in p["rects"])
+            out.append(f'        (id: "{p["id"]}", name: {name}, rects: [{rects}]),')
     out += ["    ],", ")", ""]
     return "\n".join(out)
 
@@ -788,7 +856,7 @@ def main():
     sg = layout["signals"]
     print(f"路口號誌 {len(sg['intersections'])}：{sg['intersections']}")
     print(f"行人穿越號誌 {len(sg['crossings'])}：{sg['crossings']}；獨立穿越 {sg['standalone_crossings']}")
-    print(f"無名徒步區：{layout['unnamed_pedestrian_areas']}")
+    print(f"徒步廣場 {len(layout['plazas'])} 塊：{[(p['id'], p['name'], len(p['rects'])) for p in layout['plazas']]}")
     print(f"統計：核心 OSM 建築 {stats['core_buildings']} 棟、覆蓋街廓 {stats['core_block_coverage']:.1%}、"
           f"有樓層 {stats['levels_tagged_ratio']:.0%}、樓層中位數 {stats['levels_median']}、臨街面 {stats['frontage_m']:.0f} m、紅樓東西比例 {stats['hanzhong_red_house_x_scale']}")
     print(f"錨點：邊界內輪廓 {stats['anchor_outlines_in_bounds']} 個，取 3 m 倍數後兩邊都 ≥ 6 m 的 {stats['anchor_candidates']} 個")

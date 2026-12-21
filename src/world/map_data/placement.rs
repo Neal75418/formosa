@@ -97,6 +97,31 @@ pub fn street_side(rect: Rect, segments: &[RoadSegmentSpec]) -> Side {
 
 /// 建築的正面，以及正面臨著的那段路（沒有任何一面臨街時是 `None`）。規則同 [`street_side`]
 pub fn street_front(rect: Rect, segments: &[RoadSegmentSpec]) -> (Side, Option<&RoadSegmentSpec>) {
+    match front_of(rect, segments, &[]) {
+        (side, Front::Road(seg)) => (side, Some(seg)),
+        (side, _) => (side, None),
+    }
+}
+
+/// 建築的正面臨著什麼
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Front<'a> {
+    /// 臨著這段路
+    Road(&'a RoadSegmentSpec),
+    /// 臨著 OpenStreetMap 來源的廣場
+    Plaza,
+    /// 沒有任何一面臨街（正面取離路最近的那一面）
+    Nothing,
+}
+
+/// 錨點的正面：每一面的中點離最近那段路、或離 plazas（OpenStreetMap 來源的廣場矩形）不超過
+/// `STREET_FRONT_DISTANCE` 就算臨街。臨街的面不只一面時，車行道＞廣場＞徒步街，同一類再比路寬
+/// （廣場之間不比），都一樣時照 [`Side::ALL`] 的順序。沒有任何一面臨街就取離路最近的那一面（廣場不算）
+pub fn front_of<'a>(
+    rect: Rect,
+    segments: &'a [RoadSegmentSpec],
+    plazas: &[Rect],
+) -> (Side, Front<'a>) {
     // 每一面：(離最近那段路的距離, 那段路)
     let nearest = |side: Side| {
         let point = face_center(rect, side);
@@ -109,22 +134,47 @@ pub fn street_front(rect: Rect, segments: &[RoadSegmentSpec]) -> (Side, Option<&
         .into_iter()
         .filter_map(|side| nearest(side).map(|(distance, seg)| (side, distance, seg)))
         .collect();
-    let fronting = faces
-        .iter()
-        .filter(|(_, distance, _)| *distance <= STREET_FRONT_DISTANCE)
-        // max_by 在相等時取後面的，所以倒著排，讓 ALL 裡排前面的贏
-        .rev()
-        .max_by(|a, b| {
-            let rank = |seg: &RoadSegmentSpec| (seg.kind == RoadKind::Asphalt, seg.width);
-            let (a, b) = (rank(a.2), rank(b.2));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
-    if let Some((side, _, seg)) = fronting {
-        return (*side, Some(*seg));
+    // 排序：(類別, 路寬)；車行道 2、廣場 1、徒步街 0
+    let rank = |front: &Front| match front {
+        Front::Road(seg) if seg.kind == RoadKind::Asphalt => (2, seg.width),
+        Front::Road(seg) => (0, seg.width),
+        Front::Plaza | Front::Nothing => (1, 0.0),
+    };
+    let by_rank = |a: &Front, b: &Front| {
+        let (a, b) = (rank(a), rank(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    };
+    let on_plaza = |side: Side| {
+        let point = face_center(rect, side);
+        plazas
+            .iter()
+            .any(|plaza| distance_to_rect(point, *plaza) <= STREET_FRONT_DISTANCE)
+    };
+    let fronting: Vec<(Side, Front)> = Side::ALL
+        .into_iter()
+        .filter_map(|side| {
+            let road = faces
+                .iter()
+                .find(|(s, distance, _)| *s == side && *distance <= STREET_FRONT_DISTANCE)
+                .map(|(_, _, seg)| Front::Road(seg));
+            let plaza = on_plaza(side).then_some(Front::Plaza);
+            [road, plaza]
+                .into_iter()
+                .flatten()
+                .max_by(by_rank)
+                .map(|front| (side, front))
+        })
+        .collect();
+    // max_by 在相等時取後面的，所以倒著排，讓 ALL 裡排前面的贏
+    if let Some((side, front)) = fronting.iter().rev().max_by(|a, b| by_rank(&a.1, &b.1)) {
+        return (*side, *front);
     }
     // min_by 在相等時取前面的，照 ALL 的順序就好
     let closest = faces.iter().min_by(|a, b| a.1.total_cmp(&b.1));
-    (closest.map_or(Side::South, |(side, _, _)| *side), None)
+    (
+        closest.map_or(Side::South, |(side, _, _)| *side),
+        Front::Nothing,
+    )
 }
 
 /// 路邊的一個點：位置 (x, z) 與指向路中線的方向
@@ -229,13 +279,12 @@ pub fn centerline_points(
     points
 }
 
-/// 離 point 最近、而且在路面上的點：落在最近那段路裡、離路的邊緣至少 inset
-/// （路比兩倍 inset 還窄時取中線）
-pub fn nearest_on_street(point: Vec2, segments: &[RoadSegmentSpec], inset: f32) -> Vec2 {
-    segments
-        .iter()
-        .map(|seg| {
-            let road = segment_rect(seg);
+/// 離 point 最近、而且落在 surfaces（路面、徒步廣場這些走得到的範圍）裡的點：落在最近那一塊裡、
+/// 離它的邊緣至少 inset（那一塊比兩倍 inset 還窄時取中線）；沒有任何一塊時不動
+pub fn nearest_on(point: Vec2, surfaces: impl IntoIterator<Item = Rect>, inset: f32) -> Vec2 {
+    surfaces
+        .into_iter()
+        .map(|road| {
             let shrink = Vec2::splat(inset).min(road.half_size());
             point.clamp(road.min + shrink, road.max - shrink)
         })

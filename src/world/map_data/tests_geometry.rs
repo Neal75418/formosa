@@ -560,30 +560,30 @@ fn centerline_points_start_half_a_spacing_in() {
 }
 
 #[test]
-fn nearest_on_street_pulls_a_point_onto_the_closest_road() {
+fn nearest_on_pulls_a_point_onto_the_closest_road() {
     let streets = crossroads();
     // 在街廓裡、離橫街（Z −5〜5）最近：拉到橫街南緣往內 1 m
     assert_eq!(
-        nearest_on_street(Vec2::new(40.0, 12.0), &streets, 1.0),
+        nearest_on(Vec2::new(40.0, 12.0), streets.iter().map(segment_rect), 1.0),
         Vec2::new(40.0, 4.0)
     );
     // 已經在路面中間的點不動
     assert_eq!(
-        nearest_on_street(Vec2::new(40.0, 0.0), &streets, 1.0),
+        nearest_on(Vec2::new(40.0, 0.0), streets.iter().map(segment_rect), 1.0),
         Vec2::new(40.0, 0.0)
     );
     // 離直路（X −10〜10）最近的拉到直路上
     assert_eq!(
-        nearest_on_street(Vec2::new(14.0, 50.0), &streets, 1.0),
+        nearest_on(Vec2::new(14.0, 50.0), streets.iter().map(segment_rect), 1.0),
         Vec2::new(9.0, 50.0)
     );
 }
 
 #[test]
-fn nearest_on_street_uses_the_centerline_of_a_road_narrower_than_the_inset() {
+fn nearest_on_uses_the_centerline_of_a_road_narrower_than_the_inset() {
     let alley = [paved("窄巷", RoadAxis::EastWest, 0.0, 2.0, 0.0, 50.0)];
     assert_eq!(
-        nearest_on_street(Vec2::new(20.0, 9.0), &alley, 3.0),
+        nearest_on(Vec2::new(20.0, 9.0), alley.iter().map(segment_rect), 3.0),
         Vec2::new(20.0, 0.0)
     );
 }

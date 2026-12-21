@@ -25,6 +25,8 @@ pub struct OsmFile {
     pub landmarks: Vec<FootprintSpec>,
     /// 邊界內每一個建築輪廓（地標的也在裡面）
     pub buildings: Vec<OutlineSpec>,
+    /// 徒步廣場
+    pub plazas: Vec<PlazaSpec>,
 }
 
 /// 自創內容
@@ -134,6 +136,16 @@ pub struct OutlineSpec {
     pub id: String,
     pub rect: RectSpec,
     pub levels: Option<u32>,
+}
+
+/// 一塊徒步廣場：OpenStreetMap 的 way 編號（漢中街斜段是「漢中街斜段」，沿廣場的街屋編號用它）、
+/// 名稱（只給人看，沒有是 `None`）、組成它的矩形（OSM 的多邊形取外接矩形；斜段是一階一階的一串）
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlazaSpec {
+    pub id: String,
+    pub name: Option<String>,
+    pub rects: Vec<RectSpec>,
 }
 
 /// 一棟要蓋出來的地標：用哪個輪廓、遊戲裡叫什麼

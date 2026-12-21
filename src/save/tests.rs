@@ -467,8 +467,8 @@ fn test_world_save_data_destroyed_ids_backward_compat() {
 
 #[test]
 fn test_save_version_bumped_for_the_new_map() {
-    assert_eq!(SAVE_VERSION, 6);
-    assert_eq!(MAP_REBUILD_SAVE_VERSION, 5);
+    assert_eq!(SAVE_VERSION, 7);
+    assert_eq!(MAP_REBUILD_SAVE_VERSION, 7);
 }
 
 /// 一份在車上、有已破壞物件的存檔
@@ -573,24 +573,13 @@ fn test_inconsistent_vehicle_state_serializes() {
 }
 
 #[test]
-fn a_save_from_before_the_ground_level_change_only_has_the_player_lifted() {
-    // 版本 5 是同一張地圖的存檔，只是站立高度比現在低（當時插在地面裡）：
-    // 玩家的高度拉到站在路面上的高度，位置、朝向、已破壞物件清單都留著
-    let before = save_from_version(5);
-    let migrated = migrate_old_map_save(before.clone(), Vec3::ZERO);
-    assert_eq!(
-        migrated.player.position,
-        [30.0, crate::world::PLAYER_RESPAWN_Y, -40.0]
-    );
-    assert_eq!(migrated.player.rotation_y, before.player.rotation_y);
-    assert_ne!(before.world.destroyed_object_ids, [] as [u32; 0]);
-    assert_eq!(
-        migrated.world.destroyed_object_ids,
-        before.world.destroyed_object_ids
-    );
-    // 存檔時人在高處（例如屋頂）的，高度不動
-    let mut on_a_roof = save_from_version(5);
-    on_a_roof.player.position = [30.0, 12.0, -40.0];
-    let migrated = migrate_old_map_save(on_a_roof, Vec3::ZERO);
-    assert_eq!(migrated.player.position, [30.0, 12.0, -40.0]);
+fn a_save_from_before_the_plazas_goes_back_to_the_spawn() {
+    // 版本 6 是徒步廣場之前的存檔：廣場讓建築換了位置，玩家可能落在新的建築裡，所以回出生點；
+    // 已破壞物件清單是同一條規則一起清掉
+    let spawn = Vec3::new(5.0, crate::world::PLAYER_RESPAWN_Y, -5.0);
+    let migrated = migrate_old_map_save(save_from_version(6), spawn);
+    assert_eq!(migrated.player.position, spawn.to_array());
+    assert!(!migrated.player.in_vehicle);
+    assert_eq!(migrated.world.destroyed_object_ids, [] as [u32; 0]);
+    assert_eq!(migrated.player.cash, 1234);
 }

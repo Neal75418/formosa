@@ -2,16 +2,21 @@
 
 use bevy::prelude::*;
 
-use super::blocks::{fill_frontages, kept_clear_around, place_anchors};
+use super::blocks::{
+    fill_frontages, fill_plaza_frontages, forecourt, kept_clear_around, place_anchors, Lot,
+};
 use super::file::{
-    FootprintSpec, LandmarkSpec, MapFile, OsmFile, RectSpec, RoadAxis, RoadKind, RoadSegmentSpec,
-    RouteSpec,
+    FootprintSpec, LandmarkSpec, MapFile, OsmFile, PlazaSpec, RectSpec, RoadAxis, RoadKind,
+    RoadSegmentSpec, RouteSpec,
 };
 use super::geometry::{
-    clip_to_roads, grid_for, ground_for, rects_overlap, segment_reaches, walls_for, GridSpec,
-    WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE,
+    clip_to_roads, grid_for, ground_for, rects_overlap, segment_reaches, segment_rect, walls_for,
+    GridSpec, WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE,
 };
 use super::placement::{street_side, Side};
+use super::plazas::{
+    clip_plaza, disjoint, fill_gaps, outside_of, plaza_frontage_lines, PlazaPiece, MAX_FILL_ROUNDS,
+};
 use super::section::{check_sections, resolve_section, BandKind, Section};
 use super::surfaces::{find_crossings, lane_markings, road_surfaces, Crossing, Marking, Surface};
 use crate::world::{MapBounds, FLOOR_HEIGHT};
@@ -102,6 +107,8 @@ pub struct MapLayout {
     pub outlines: Vec<BuildingOutline>,
     /// 資料檔裡每一個輪廓裁掉壓到路的部分後的範圍（名稱, 矩形）：蓋成建築的、留作公園的都在
     footprints: Vec<(String, Rect)>,
+    /// 徒步廣場：互不重疊的矩形，不壓路也不壓建築
+    pub plazas: Vec<PlazaPiece>,
 }
 
 impl MapLayout {
@@ -118,6 +125,7 @@ impl MapLayout {
         }
         check_footprints(osm, &mut errors);
         check_outlines(osm, bounds_ok, &mut errors);
+        check_plazas(osm, bounds_ok, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -132,7 +140,7 @@ impl MapLayout {
         if !errors.is_empty() {
             return Err(errors);
         }
-        layout.street_buildings = layout.place_street_buildings();
+        (layout.street_buildings, layout.plazas) = layout.place_street_buildings(&osm.plazas);
         Ok(layout)
     }
 
@@ -185,6 +193,7 @@ impl MapLayout {
                     (f.name.clone(), clip_to_roads(rect, &osm.roads))
                 })
                 .collect(),
+            plazas: Vec::new(),
         }
     }
 
@@ -418,21 +427,59 @@ impl MapLayout {
         found.ok_or_else(|| format!("「{}」在這個路口沒有車行段", street.name))
     }
 
-    /// 一般建築：地標與公園的輪廓、每棟地標的後巷與前庭先保留，夠大的建築輪廓擺成錨點，
-    /// 其餘的臨街面用街屋補滿
-    fn place_street_buildings(&self) -> Vec<PlacedBuilding> {
-        let mut taken: Vec<Rect> = self.footprints.iter().map(|(_, rect)| *rect).collect();
+    /// 一般建築與徒步廣場。優先順序：路＞地標＞廣場＞錨點＞街屋。
+    /// 1. 廣場：OpenStreetMap 的矩形裁掉路與地標、退縮地標的前庭，第一次補縫，互不重疊
+    /// 2. 建築：地標與公園的輪廓、每棟地標的後巷與前庭、廣場先保留，夠大的建築輪廓擺成錨點，
+    ///    其餘的臨街面用街屋補滿，最後沿廣場的邊排街屋
+    /// 3. 第二次補縫：建築排完才看得到的縫（錨點縮成整開間、街屋的面寬和斜段的階對不齊）；只加鋪面，不回頭改建築。
+    ///    補縫扣掉已經有的廣場，不會和它們重疊，不用再做一次互不重疊
+    fn place_street_buildings(
+        &self,
+        specs: &[PlazaSpec],
+    ) -> (Vec<PlacedBuilding>, Vec<PlazaPiece>) {
+        let footprints: Vec<Rect> = self.footprints.iter().map(|(_, rect)| *rect).collect();
+        let bounds = self.pedestrian_area();
+        let obstacles: Vec<Rect> = self
+            .segments
+            .iter()
+            .map(segment_rect)
+            .chain(footprints.iter().copied())
+            .collect();
+        let mut pieces = self.plaza_pieces(specs, &obstacles);
+        let mut partners: Vec<Rect> = obstacles
+            .iter()
+            .copied()
+            .chain(outside_of(bounds))
+            .collect();
+        let rounds = fill_gaps(&mut pieces, &partners, 1);
+        debug_assert!(rounds < MAX_FILL_ROUNDS, "第一次補縫做滿 {rounds} 輪還沒停");
+        let pieces = disjoint(pieces);
+
+        let mut taken: Vec<Rect> = footprints;
         taken.extend(
             self.buildings.iter().map(|landmark| {
                 kept_clear_around(landmark.rect(), landmark.facing, &self.segments)
             }),
         );
-        let anchors = place_anchors(&self.outlines, &self.segments, &taken);
+        let anchors = place_anchors(&self.outlines, &self.segments, &taken, &pieces);
+        taken.extend(pieces.iter().map(|piece| piece.rect));
         taken.extend(anchors.iter().map(|lot| lot.rect));
-        let houses = fill_frontages(&self.segments, self.pedestrian_area(), &taken);
-        anchors
+        let houses = fill_frontages(&self.segments, bounds, &taken);
+        taken.extend(houses.iter().map(|lot| lot.rect));
+        let lines = plaza_frontage_lines(&pieces, &partners);
+        let plaza_houses = fill_plaza_frontages(&lines, &self.segments, bounds, &taken);
+        let lots: Vec<Lot> = anchors
             .into_iter()
             .chain(houses)
+            .chain(plaza_houses)
+            .collect();
+
+        partners.extend(lots.iter().map(|lot| lot.rect));
+        let mut plazas = pieces;
+        let rounds = fill_gaps(&mut plazas, &partners, 2);
+        debug_assert!(rounds < MAX_FILL_ROUNDS, "第二次補縫做滿 {rounds} 輪還沒停");
+        let buildings = lots
+            .into_iter()
             .map(|lot| {
                 #[allow(clippy::cast_precision_loss)]
                 let height = lot.floors as f32 * FLOOR_HEIGHT;
@@ -444,7 +491,43 @@ impl MapLayout {
                     facing: lot.facing,
                 }
             })
-            .collect()
+            .collect();
+        (buildings, plazas)
+    }
+
+    /// 廣場的第 1、2 點：OpenStreetMap 的每個矩形扣掉 obstacles（路段、地標與公園的輪廓），
+    /// 加上退縮地標的前庭（裁完比 1 m 窄的不算）。rank 照資料檔順序，前庭排在後面
+    fn plaza_pieces(&self, specs: &[PlazaSpec], obstacles: &[Rect]) -> Vec<PlazaPiece> {
+        let mut pieces = Vec::new();
+        for (rank, spec) in specs.iter().enumerate() {
+            for r in &spec.rects {
+                let rect = Rect::new(r.min_x, r.min_z, r.max_x, r.max_z);
+                pieces.extend(
+                    clip_plaza(rect, obstacles)
+                        .into_iter()
+                        .map(|part| PlazaPiece {
+                            owner: spec.id.clone(),
+                            rank,
+                            osm: true,
+                            fill: 0,
+                            rect: part,
+                        }),
+                );
+            }
+        }
+        for (k, landmark) in self.buildings.iter().enumerate() {
+            let court = forecourt(landmark.rect(), landmark.facing, &self.segments);
+            for part in clip_plaza(court, obstacles) {
+                pieces.push(PlazaPiece {
+                    owner: format!("{}前庭", landmark.name),
+                    rank: specs.len() + k,
+                    osm: false,
+                    fill: 0,
+                    rect: part,
+                });
+            }
+        }
+        pieces
     }
 
     /// 所有實心的建築：地標與一般建築
@@ -571,6 +654,14 @@ fn is_proper_rect(r: RectSpec) -> bool {
     finite && r.min_x < r.max_x && r.min_z < r.max_z
 }
 
+/// 矩形整個在邊界內（含剛好貼著邊界）
+fn inside(r: RectSpec, bounds: RectSpec) -> bool {
+    r.min_x >= bounds.min_x
+        && r.max_x <= bounds.max_x
+        && r.min_z >= bounds.min_z
+        && r.max_z <= bounds.max_z
+}
+
 /// 邊界要是正的矩形、出生點要在邊界內；回傳邊界本身是否有效
 fn check_bounds_and_spawn(osm: &OsmFile, own: &MapFile, errors: &mut Vec<MapError>) -> bool {
     let b = osm.bounds;
@@ -657,13 +748,28 @@ fn check_outlines(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
             errors.push(MapError(format!(
                 "{tag}：min 必須小於 max，四個值都要是有限數（{r:?}）"
             )));
-        } else if bounds_ok
-            && !(r.min_x >= b.min_x
-                && r.max_x <= b.max_x
-                && r.min_z >= b.min_z
-                && r.max_z <= b.max_z)
-        {
+        } else if bounds_ok && !inside(r, b) {
             errors.push(MapError(format!("{tag}：超出邊界（{r:?}）")));
+        }
+    }
+}
+
+/// 徒步廣場：每個矩形要有效、要在邊界內（邊界本身無效時不檢查），id 不能重複（沿廣場的街屋編號用它）
+fn check_plazas(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
+    let b = osm.bounds;
+    for (i, plaza) in osm.plazas.iter().enumerate() {
+        let tag = format!("廣場 #{i}（{}）", plaza.id);
+        if let Some(first) = osm.plazas[..i].iter().position(|p| p.id == plaza.id) {
+            errors.push(MapError(format!("{tag}：和 #{first} 同 id")));
+        }
+        for (k, &r) in plaza.rects.iter().enumerate() {
+            if !is_proper_rect(r) {
+                errors.push(MapError(format!(
+                    "{tag}矩形 #{k}：min 必須小於 max，四個值都要是有限數（{r:?}）"
+                )));
+            } else if bounds_ok && !inside(r, b) {
+                errors.push(MapError(format!("{tag}矩形 #{k}：超出邊界（{r:?}）")));
+            }
         }
     }
 }

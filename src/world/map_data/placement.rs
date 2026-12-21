@@ -14,7 +14,7 @@ use super::section::Section;
 const STREET_FRONT_DISTANCE: f32 = 2.0;
 
 /// 建築的一面
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     North,
     South,
@@ -126,6 +126,26 @@ pub enum Front<'a> {
     Plaza,
     /// 沒有任何一面臨街（正面取離路最近的那一面）
     Nothing,
+}
+
+/// 一般建築的正面臨著的路：哪一種路，正面離路面多遠（街屋貼著立面線是 0、往後退的錨點大於 0）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrontRoad {
+    pub kind: RoadKind,
+    pub gap: f32,
+}
+
+impl FrontRoad {
+    /// 建地 rect 的正面臨著 front：臨路時記下那段路與正面中點離它多遠；臨廣場或不臨街是 `None`
+    pub fn of(rect: Rect, facing: Side, front: Front) -> Option<FrontRoad> {
+        match front {
+            Front::Road(seg) => Some(FrontRoad {
+                kind: seg.kind,
+                gap: distance_to_rect(face_center(rect, facing), segment_rect(seg)),
+            }),
+            Front::Plaza | Front::Nothing => None,
+        }
+    }
 }
 
 /// 錨點的正面：每一面的中點離最近那段路、或離 plazas（OpenStreetMap 來源的廣場矩形）不超過

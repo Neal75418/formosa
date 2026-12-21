@@ -4,8 +4,8 @@ use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamp
 use bevy::prelude::*;
 
 use crate::world::constants::{PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT};
-use crate::world::roads::{spawn_lane_markings, world_tiled_plane, MarkingMaterials};
-use crate::world::{MapLayout, SurfaceKind};
+use crate::world::roads::{spawn_lane_markings, world_tiled_plane, ArcadeFloor, MarkingMaterials};
+use crate::world::{MapLayout, PlacedBuilding, SurfaceKind};
 
 /// 柏油每幾公尺鋪一張貼圖
 const ASPHALT_TILE: f32 = 4.0;
@@ -100,6 +100,21 @@ pub(super) fn setup_roads(
             Mesh3d(meshes.add(world_tiled_plane(plaza.rect, look.tile))),
             MeshMaterial3d(look.material.clone()),
             Transform::from_xyz(centre.x, ROAD_Y + look.lift, centre.y),
+        ));
+    }
+    // 騎樓底下從立面線鋪到一樓的牆：和人行道同一個材質、同一個高度，貼圖照世界座標接起來
+    let look = surface_look(SurfaceKind::Sidewalk);
+    for arcade in layout
+        .street_buildings
+        .iter()
+        .filter_map(PlacedBuilding::arcade)
+    {
+        let centre = arcade.floor.center();
+        commands.spawn((
+            Mesh3d(meshes.add(world_tiled_plane(arcade.floor, look.tile))),
+            MeshMaterial3d(look.material.clone()),
+            Transform::from_xyz(centre.x, ROAD_Y + look.lift, centre.y),
+            ArcadeFloor,
         ));
     }
 

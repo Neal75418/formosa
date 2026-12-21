@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
+use super::arcade::{street_building_collider, street_building_mesh};
 use super::facade::{
-    apply_facade_uvs, hash_pick, name_hash, FacadeTextures, FACADE_PALETTE, FLOOR_HEIGHT,
-    WALL_ROUGHNESS,
+    hash_pick, name_hash, FacadeTextures, FACADE_PALETTE, FLOOR_HEIGHT, WALL_ROUGHNESS,
 };
 use crate::world::{face_center, Building, BuildingType, BuildingWindow, PlacedBuilding, Side};
 
@@ -121,9 +121,10 @@ pub fn spawn_street_buildings(
     textures: &FacadeTextures,
     buildings: &[PlacedBuilding],
 ) {
-    // (牆色, 亮燈分組) → 材質；尺寸（公分）→ mesh
+    // (牆色, 亮燈分組) → 材質；(尺寸（公分）, 騎樓開在哪一面) → mesh：
+    // 同尺寸的可能一棟有騎樓一棟沒有、或騎樓開在不同面
     let mut walls: HashMap<(u32, u32), Handle<StandardMaterial>> = HashMap::new();
-    let mut blocks: HashMap<[i32; 3], Handle<Mesh>> = HashMap::new();
+    let mut blocks: HashMap<([i32; 3], Option<Side>), Handle<Mesh>> = HashMap::new();
     let mut rooftop = RooftopAssets::default();
     for building in buildings {
         #[allow(clippy::cast_possible_truncation)]
@@ -147,21 +148,17 @@ pub fn spawn_street_buildings(
                 })
             })
             .clone();
-        let size = building.size;
+        let arcade_side = building.arcade().map(|arcade| arcade.side);
         let block = blocks
-            .entry(centimetres(size))
-            .or_insert_with(|| {
-                let mut mesh = Mesh::from(Cuboid::new(size.x, size.y, size.z));
-                apply_facade_uvs(&mut mesh);
-                meshes.add(mesh)
-            })
+            .entry((centimetres(building.size), arcade_side))
+            .or_insert_with(|| meshes.add(street_building_mesh(building)))
             .clone();
         let mut entity = commands.spawn((
             Mesh3d(block),
             MeshMaterial3d(wall),
             Transform::from_translation(building.pos),
             Visibility::default(),
-            Collider::cuboid(size.x / 2.0, size.y / 2.0, size.z / 2.0),
+            street_building_collider(building),
             Building {
                 name: String::new(),
                 building_type: BuildingType::Shop,
@@ -264,7 +261,7 @@ mod tests {
     use crate::world::buildings::facade::{
         facade_palette_color, facade_uv, FACADE_PALETTE, WALL_ROUGHNESS,
     };
-    use crate::world::{Building, BuildingWindow, Side};
+    use crate::world::{collider_bounds, Building, BuildingWindow, FrontRoad, RoadKind, Side};
 
     fn block(name: &str, pos: Vec3, size: Vec3) -> PlacedBuilding {
         PlacedBuilding {
@@ -272,6 +269,7 @@ mod tests {
             pos,
             size,
             facing: Side::South,
+            front_road: None,
         }
     }
 
@@ -316,14 +314,23 @@ mod tests {
     }
 
     #[test]
-    fn each_street_building_is_a_solid_block_of_its_size_with_no_name_tag() {
+    fn each_street_building_fills_its_size_with_no_name_tag() {
+        // 乙有騎樓：組合碰撞體的外框仍是整個範圍（上半部蓋滿 XZ、一樓的方塊與柱子讓底落到地面）。
+        // 方塊伸出範圍時外框會變大；一樓的方塊或柱子少了、或放在範圍裡的錯位置，外框看不出來：
+        // 那些由 buildings/arcade_tests（每一塊的位置）與 map_data/tests_arcades（走道、一樓、柱子該在哪）驗
+        let mut arcaded = block("乙", Vec3::new(40.0, 10.5, 5.0), Vec3::new(6.0, 21.0, 15.0));
+        arcaded.front_road = Some(FrontRoad {
+            kind: RoadKind::Asphalt,
+            gap: 0.0,
+        });
+        assert!(arcaded.arcade().is_some());
         let buildings = vec![
             block(
                 "甲",
                 Vec3::new(10.0, 7.0, -20.0),
                 Vec3::new(9.0, 14.0, 12.0),
             ),
-            block("乙", Vec3::new(40.0, 10.5, 5.0), Vec3::new(6.0, 21.0, 15.0)),
+            arcaded,
         ];
         let mut app = built(buildings.clone());
         let world = app.world_mut();
@@ -331,15 +338,23 @@ mod tests {
             .query::<(&Transform, &Collider, &Building)>()
             .iter(world)
             .map(|(transform, collider, building)| {
-                let half = collider.as_cuboid().expect("要是方塊").half_extents();
-                (transform.translation, half * 2.0, building.name.clone())
+                let (min, max) = collider_bounds(collider, &GlobalTransform::from(*transform));
+                ((min + max) / 2.0, max - min, building.name.clone())
             })
             .collect();
         spawned.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
         assert_eq!(spawned.len(), 2);
         for ((pos, size, name), building) in spawned.iter().zip(&buildings) {
-            assert_eq!(*pos, building.pos);
-            assert_eq!(*size, building.size);
+            assert!(
+                pos.distance(building.pos) < 1e-4,
+                "{pos} 應是 {}",
+                building.pos
+            );
+            assert!(
+                size.distance(building.size) < 1e-4,
+                "{size} 應是 {}",
+                building.size
+            );
             // 名字留空：世界名牌只替有名字的建築生成
             assert!(name.is_empty(), "{name}");
         }
@@ -443,6 +458,7 @@ mod tests {
             pos: Vec3::new(-30.0, 7.0, 50.0),
             size,
             facing,
+            front_road: None,
         }
     }
 

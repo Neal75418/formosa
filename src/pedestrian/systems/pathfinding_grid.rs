@@ -14,7 +14,7 @@ use bevy_rapier3d::prelude::*;
 use crate::pedestrian::behavior::{DailyBehavior, PointsOfInterest};
 use crate::pedestrian::components::{PedState, Pedestrian, PedestrianConfig, PedestrianState};
 use crate::pedestrian::pathfinding::{AStarPath, PathfindingGrid};
-use crate::world::{segment_rect, MapLayout};
+use crate::world::{segment_rect, MapLayout, PlacedBuilding};
 
 // ============================================================================
 // 尋路網格輔助函數
@@ -61,8 +61,9 @@ fn block_cells_centered_in(grid: &mut PathfindingGrid, rect: Rect) {
     }
 }
 
-/// 初始化 A* 尋路網格：範圍取自地圖資料，路網的每一段路面與每一塊徒步廣場都可通行；
-/// 只碰到一點路面或廣場、中心卻落在建築裡的格子除外（走那一格會走進牆裡）
+/// 初始化 A* 尋路網格：範圍取自地圖資料，路網的每一段路面、每一塊徒步廣場、每一條騎樓的地磚都可通行；
+/// 只碰到一點路面或廣場、中心卻落在建築一樓裡的格子除外（走那一格會走進牆裡）。
+/// 有騎樓的建築只擋一樓扣掉騎樓的那一塊；柱子比格子小，不擋，由角色控制器擋
 pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
     let spec = layout.grid;
     let mut grid = PathfindingGrid {
@@ -80,8 +81,19 @@ pub fn setup_pathfinding_grid(mut commands: Commands, layout: Res<MapLayout>) {
         let r = plaza.rect;
         mark_rect_walkable(&mut grid, r.min.x, r.max.x, r.min.y, r.max.y);
     }
+    for arcade in layout
+        .street_buildings
+        .iter()
+        .filter_map(PlacedBuilding::arcade)
+    {
+        let r = arcade.floor;
+        mark_rect_walkable(&mut grid, r.min.x, r.max.x, r.min.y, r.max.y);
+    }
     for building in layout.solid_buildings() {
-        block_cells_centered_in(&mut grid, building.rect());
+        let solid = building
+            .arcade()
+            .map_or_else(|| building.rect(), |arcade| arcade.ground_floor);
+        block_cells_centered_in(&mut grid, solid);
     }
     commands.insert_resource(grid);
     commands.insert_resource(PointsOfInterest::for_map(&layout));

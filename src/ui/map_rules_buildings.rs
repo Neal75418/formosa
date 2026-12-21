@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
 use super::map_rules::{building_rects, built_world, layout_of, signed_distance, xz};
-use crate::world::{collider_footprint, rects_overlap, segment_rect, Building};
+use crate::world::{collider_bounds, collider_footprint, rects_overlap, segment_rect, Building};
 
 #[test]
 fn every_landmark_in_the_data_is_built() {
@@ -68,14 +68,14 @@ fn every_street_building_in_the_data_is_built() {
     let mut app = built_world();
     let layout = layout_of(&app);
     let world = app.world_mut();
-    // 一般建築不掛名字；每一棟的位置和碰撞體大小要和地圖資料一樣
+    // 一般建築不掛名字；每一棟碰撞體在世界裡的外框要和地圖資料一樣（有騎樓的是組合碰撞體，外框仍是整個範圍）
     let built: Vec<(Vec3, Vec3)> = world
         .query::<(&Building, &GlobalTransform, &Collider)>()
         .iter(world)
         .filter(|(building, ..)| building.name.is_empty())
         .map(|(_, transform, collider)| {
-            let half = collider.as_cuboid().expect("要是方塊").half_extents();
-            (transform.translation(), half * 2.0)
+            let (min, max) = collider_bounds(collider, transform);
+            ((min + max) / 2.0, max - min)
         })
         .collect();
     assert_eq!(built.len(), layout.street_buildings.len());

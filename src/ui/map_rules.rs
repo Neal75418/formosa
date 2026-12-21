@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
 use super::components::{FullMapContainer, MinimapContainer};
+use super::map_rules_arcades::{arcade_floor_rects, street_ground_floors};
 use crate::ai::CoverPoint;
 use crate::environment::DestructibleId;
 use crate::pedestrian::{PathfindingGrid, PedestrianPaths, PointsOfInterest};
@@ -265,14 +266,28 @@ fn cell_overlaps(cell: Rect, rect: Rect) -> bool {
 }
 
 #[test]
-fn walkable_cells_overlap_a_road_or_plaza_and_are_not_centred_inside_a_building() {
-    // 一格只要和某段路面或某塊廣場有重疊就可走；例外是中心落在建築裡的格子（只碰到一點路面、其餘都在緊貼立面線的
-    // 建築裡），行人走那一格會走進牆裡，所以不可走。路面和廣場都不碰的格子也不可走
-    let app = built_world();
+fn walkable_cells_overlap_a_road_plaza_or_arcade_floor_and_are_not_centred_inside_a_ground_floor() {
+    // 一格只要和某段路面、某塊廣場或某塊騎樓地磚有重疊就可走；例外是中心落在建築一樓實心範圍裡的格子
+    // （只碰到一點路面、其餘都在緊貼立面線的建築裡），行人走那一格會走進牆裡，所以不可走。
+    // 一樓的實心範圍：地標是整個範圍，一般建築是蓋出來的碰撞體底在地面、不是柱子的那一塊（騎樓與柱子都不擋）。
+    // 路面、廣場、地磚都不碰的格子也不可走
+    let mut app = built_world();
     let layout = layout_of(&app);
+    let floors = arcade_floor_rects(&mut app);
+    let ground_floors: Vec<Rect> = layout
+        .buildings
+        .iter()
+        .map(crate::world::PlacedBuilding::rect)
+        .chain(street_ground_floors(&mut app))
+        .collect();
+    assert_eq!(
+        ground_floors.len(),
+        layout.buildings.len() + layout.street_buildings.len()
+    );
     let grid = app.world().resource::<PathfindingGrid>();
     let mut walkable_count = 0;
     let mut blocked_by_building = 0;
+    let mut under_arcades = 0;
     for gz in 0..grid.height {
         for gx in 0..grid.width {
             let center = xz(grid.grid_to_world(gx, gz));
@@ -281,12 +296,11 @@ fn walkable_cells_overlap_a_road_or_plaza_and_are_not_centred_inside_a_building(
                 .segments
                 .iter()
                 .any(|seg| cell_overlaps(cell, segment_rect(seg)))
-                || layout.plazas.iter().any(|p| cell_overlaps(cell, p.rect));
-            let mut solid = layout.buildings.iter().chain(&layout.street_buildings);
-            let in_building = solid.any(|building| {
-                let rect = building.rect();
-                center.cmpgt(rect.min).all() && center.cmplt(rect.max).all()
-            });
+                || layout.plazas.iter().any(|p| cell_overlaps(cell, p.rect))
+                || floors.iter().any(|f| cell_overlaps(cell, *f));
+            let in_building = ground_floors
+                .iter()
+                .any(|rect| center.cmpgt(rect.min).all() && center.cmplt(rect.max).all());
             assert_eq!(
                 grid.is_walkable(gx, gz),
                 on_road && !in_building,
@@ -294,6 +308,8 @@ fn walkable_cells_overlap_a_road_or_plaza_and_are_not_centred_inside_a_building(
             );
             walkable_count += usize::from(on_road && !in_building);
             blocked_by_building += usize::from(on_road && in_building);
+            under_arcades +=
+                usize::from(on_road && !in_building && floors.iter().any(|f| f.contains(center)));
         }
     }
     assert!(
@@ -302,6 +318,8 @@ fn walkable_cells_overlap_a_road_or_plaza_and_are_not_centred_inside_a_building(
     );
     // 真的有這種格子（峨嵋停車場西牆貼著昆明街那一排），這條規則才不是空的
     assert!(blocked_by_building > 0);
+    // 騎樓底下真的有可走的格子：3.5 m 深的帶子裡一定有一排格子中心
+    assert!(under_arcades > 300, "騎樓底下只有 {under_arcades} 格可走");
 }
 
 /// 從 start 那一格出發，只走相鄰（上下左右）的可走格子，到得了的所有格子

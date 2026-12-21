@@ -608,6 +608,7 @@ mod tests {
                 pos: Vec3::new(x - gap - size.x / 2.0, size.y / 2.0, z - 1.0),
                 size,
                 facing: crate::world::Side::North,
+                front_road: None,
             });
             let covers = building_corner_covers(&layout);
             assert_eq!(

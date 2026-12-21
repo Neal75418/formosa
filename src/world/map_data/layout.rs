@@ -13,7 +13,7 @@ use super::geometry::{
     clip_to_roads, grid_for, ground_for, rects_overlap, segment_reaches, segment_rect, walls_for,
     GridSpec, WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE,
 };
-use super::placement::{street_side, Side};
+use super::placement::{street_side, FrontRoad, Side};
 use super::plazas::{
     clip_plaza, disjoint, fill_gaps, outside_of, plaza_frontage_lines, PlazaPiece, MAX_FILL_ROUNDS,
 };
@@ -73,6 +73,8 @@ pub struct PlacedBuilding {
     pub size: Vec3,
     /// 正面朝哪一面
     pub facing: Side,
+    /// 一般建築正面臨著的路（臨廣場、不臨街是 `None`）；地標不記，是 `None`
+    pub front_road: Option<FrontRoad>,
 }
 
 /// 解析後的地圖：路名都已換成座標，系統只負責生成
@@ -489,6 +491,7 @@ impl MapLayout {
                     pos: Vec3::new(center.x, height / 2.0, center.y),
                     size: Vec3::new(lot.rect.width(), height, lot.rect.height()),
                     facing: lot.facing,
+                    front_road: lot.front_road,
                 }
             })
             .collect();
@@ -629,6 +632,7 @@ impl MapLayout {
                 facing: spec
                     .facing
                     .unwrap_or_else(|| street_side(rect, &self.segments)),
+                front_road: None,
             },
         ))
     }

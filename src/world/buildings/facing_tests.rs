@@ -61,6 +61,7 @@ fn placed(name: &str, facing: Side) -> PlacedBuilding {
         pos: Vec3::new(30.0, 10.5, -40.0),
         size,
         facing,
+        front_road: None,
     }
 }
 

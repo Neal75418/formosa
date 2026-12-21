@@ -39,6 +39,8 @@ mod map_marker_tests;
 #[cfg(test)]
 mod map_rules;
 #[cfg(test)]
+mod map_rules_arcades;
+#[cfg(test)]
 mod map_rules_buildings;
 #[cfg(test)]
 mod map_rules_traffic;

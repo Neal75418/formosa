@@ -10,6 +10,10 @@ use bevy::prelude::*;
 use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS};
 use super::map_data::{Marking, MarkingColor};
 
+/// 標記：騎樓底下的地磚（從立面線鋪到一樓的牆，和人行道同一個材質）
+#[derive(Component)]
+pub struct ArcadeFloor;
+
 /// XZ 平面上一塊矩形路面的 `Mesh`：以矩形中心為原點（`Transform` 放在矩形中心），
 /// UV 照世界座標（每 `tile_size` 公尺鋪一張貼圖）。路面切成很多塊之後，相鄰兩塊的貼圖才接得起來
 pub fn world_tiled_plane(rect: Rect, tile_size: f32) -> Mesh {

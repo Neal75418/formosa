@@ -2,6 +2,9 @@
 //!
 //! 處理各種建築類型的生成邏輯
 
+mod arcade;
+#[cfg(test)]
+mod arcade_tests;
 mod commercial;
 mod entertainment;
 mod facade;
@@ -205,13 +208,23 @@ pub fn full_front_wall_height(building: &PlacedBuilding) -> f32 {
     }
 }
 
-/// 碰撞體在世界裡的外框（x 是世界 X、y 是世界 Z）：看旋轉，不分形狀
+/// 碰撞體在世界裡的外框：(最小角, 最大角)；看旋轉，不分形狀（組合碰撞體是每一塊合起來的外框）
 #[cfg(test)]
-pub(crate) fn collider_footprint(collider: &Collider, at: &GlobalTransform) -> Rect {
+pub(crate) fn collider_bounds(collider: &Collider, at: &GlobalTransform) -> (Vec3, Vec3) {
     use bevy_rapier3d::rapier::math::Isometry;
     let (_, rotation, translation) = at.to_scale_rotation_translation();
     let aabb = collider
         .raw
         .compute_aabb(&Isometry::from_parts(translation.into(), rotation.into()));
-    Rect::new(aabb.mins.x, aabb.mins.z, aabb.maxs.x, aabb.maxs.z)
+    (
+        Vec3::new(aabb.mins.x, aabb.mins.y, aabb.mins.z),
+        Vec3::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z),
+    )
+}
+
+/// 碰撞體在世界裡的外框（x 是世界 X、y 是世界 Z）：看旋轉，不分形狀
+#[cfg(test)]
+pub(crate) fn collider_footprint(collider: &Collider, at: &GlobalTransform) -> Rect {
+    let (min, max) = collider_bounds(collider, at);
+    Rect::new(min.x, min.z, max.x, max.z)
 }

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::file::{RoadAxis, RoadKind, RoadSegmentSpec};
 use super::geometry::{clip_to_roads, rects_overlap, segment_rect};
 use super::layout::BuildingOutline;
-use super::placement::{front_of, Front, Side};
+use super::placement::{front_of, Front, FrontRoad, Side};
 use super::plazas::{PlazaLine, PlazaPiece};
 use crate::world::{hash_pick, BAY_WIDTH};
 
@@ -34,6 +34,8 @@ pub struct Lot {
     pub floors: u32,
     /// 正面朝哪一面
     pub facing: Side,
+    /// 正面臨著的路：排的時候就知道臨哪一段，事後重算可能算到別面
+    pub front_road: Option<FrontRoad>,
 }
 
 /// 地標正面到正對著的街有多深：正對著的路裡最近的那一條（沿牆的方向要對得到；旁邊的路不算）；
@@ -240,6 +242,7 @@ pub fn place_anchors(
             rect,
             floors,
             facing,
+            front_road: FrontRoad::of(rect, facing, front),
         });
     }
     lots
@@ -477,6 +480,7 @@ fn run_frontage(
             id,
             rect,
             facing,
+            front_road: FrontRoad::of(rect, facing, run.front),
         });
         cursor += wide;
         count += 1;

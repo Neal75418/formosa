@@ -5,11 +5,13 @@
 //! - `geometry`：從邊界與路網推算位置的規則
 //! - `placement`：沿路排點、判斷建築正面的規則
 //! - `blocks`：一般建築怎麼擺（有輪廓的當錨點、其餘臨街面用街屋補滿）
+//! - `arcades`：一般建築的騎樓（走道、一樓、柱子、地磚各在哪裡）
 //! - `plazas`：徒步廣場怎麼排（裁掉路與地標、前庭、補縫、互不重疊）
 //! - `props`：西門町街道上的東西（路燈、看板、路邊的車……）放哪裡
 //! - `section`：路的斷面（人行道、車行道、分隔島各在哪裡，車道幾線、往哪走）
 //! - `surfaces`：拼路面（路網拆成互不重疊的路面矩形）與標線
 
+mod arcades;
 mod blocks;
 mod file;
 mod geometry;
@@ -22,9 +24,13 @@ mod surfaces;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_arcades;
+#[cfg(test)]
 mod tests_buildings;
 #[cfg(test)]
 mod tests_crossings;
+#[cfg(test)]
+mod tests_front_road;
 #[cfg(test)]
 mod tests_geometry;
 #[cfg(test)]
@@ -42,6 +48,7 @@ mod tests_surfaces;
 #[cfg(test)]
 mod tests_ximending;
 
+pub use arcades::*;
 pub use file::*;
 pub use geometry::*;
 pub use layout::*;

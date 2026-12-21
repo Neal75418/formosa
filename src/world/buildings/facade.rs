@@ -26,7 +26,7 @@ pub const FACADE_TEXTURE_SIZE: u32 = BAY_PX * TILE_BAYS;
 /// 貼圖重複一次涵蓋的寬度／高度（公尺）
 const TILE_WIDTH: f32 = BAY_WIDTH * TILE_BAYS as f32;
 const TILE_HEIGHT: f32 = FLOOR_HEIGHT * TILE_FLOORS as f32;
-/// 屋頂取樣點：第一個開間左上角的牆面像素
+/// 屋頂取樣點：第一個開間左上角的牆面像素；騎樓的柱子也取這一點
 const ROOF_UV: [f32; 2] = [
     2.0 / FACADE_TEXTURE_SIZE as f32,
     2.0 / FACADE_TEXTURE_SIZE as f32,
@@ -252,8 +252,21 @@ fn facade_image(data: Vec<u8>) -> Image {
     image
 }
 
-/// 依外牆投影規則重寫 mesh 的 UV（座標用 mesh 本身的區域座標）
+/// 依外牆投影規則重寫 mesh 的 UV，縱向從 mesh 的最低點起算（座標用 mesh 本身的區域座標）
 pub(super) fn apply_facade_uvs(mesh: &mut Mesh) {
+    let Some(positions) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(VertexAttributeValues::as_float3)
+    else {
+        return;
+    };
+    let min_y = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    apply_facade_uvs_from(mesh, min_y);
+}
+
+/// 依外牆投影規則重寫 mesh 的 UV，縱向從 ground（區域座標的高度）起算：
+/// 一棟由好幾塊方塊合成時，每一塊都從建築的地面起算，窗戶才對齊樓層
+pub(super) fn apply_facade_uvs_from(mesh: &mut Mesh, ground: f32) {
     let Some(positions) = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(VertexAttributeValues::as_float3)
@@ -264,13 +277,18 @@ pub(super) fn apply_facade_uvs(mesh: &mut Mesh) {
     else {
         return;
     };
-    let min_y = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
     let uvs: Vec<[f32; 2]> = positions
         .iter()
         .zip(normals)
-        .map(|(p, n)| facade_uv(Vec3::from(*p), Vec3::from(*n), min_y))
+        .map(|(p, n)| facade_uv(Vec3::from(*p), Vec3::from(*n), ground))
         .collect();
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+}
+
+/// 整個 mesh 都取屋頂那個純牆面像素：柱子這類不該貼到窗戶的方塊用
+pub(super) fn apply_solid_wall_uvs(mesh: &mut Mesh) {
+    let count = mesh.count_vertices();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![ROOF_UV; count]);
 }
 
 /// 替剛生成、掛了 [`FacadeShell`] 的建築套上外牆貼圖、色盤，並接上夜間亮燈

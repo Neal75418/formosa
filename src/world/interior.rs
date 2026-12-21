@@ -2,6 +2,8 @@
 //!
 //! 處理玩家進入/離開室內空間的邏輯
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
@@ -224,7 +226,7 @@ pub fn interior_hiding_system(
     }
 }
 
-/// 門動畫系統
+/// 門動畫系統：繞著關門時的角度轉開 90 度、再轉回來
 pub fn door_animation_system(time: Res<Time>, mut door_query: Query<(&mut Door, &mut Transform)>) {
     let dt = time.delta_secs();
     let open_speed = 2.0;
@@ -232,26 +234,20 @@ pub fn door_animation_system(time: Res<Time>, mut door_query: Query<(&mut Door, 
     for (mut door, mut transform) in &mut door_query {
         match door.state {
             DoorState::Opening => {
-                // 門打開動畫（旋轉）
-                let current = transform.rotation.to_euler(EulerRot::XYZ);
-                let target_y = std::f32::consts::FRAC_PI_2; // 90 度
-                let new_y = (current.1 + open_speed * dt).min(target_y);
-                transform.rotation = Quat::from_euler(EulerRot::XYZ, current.0, new_y, current.2);
-                if new_y >= target_y {
+                door.open_angle = (door.open_angle + open_speed * dt).min(FRAC_PI_2);
+                if door.open_angle >= FRAC_PI_2 {
                     door.state = DoorState::Open;
                 }
             }
             DoorState::Closing => {
-                // 門關閉動畫
-                let current = transform.rotation.to_euler(EulerRot::XYZ);
-                let new_y = (current.1 - open_speed * dt).max(0.0);
-                transform.rotation = Quat::from_euler(EulerRot::XYZ, current.0, new_y, current.2);
-                if new_y <= 0.0 {
+                door.open_angle = (door.open_angle - open_speed * dt).max(0.0);
+                if door.open_angle <= 0.0 {
                     door.state = DoorState::Closed;
                 }
             }
-            _ => {}
+            DoorState::Closed | DoorState::Open => continue,
         }
+        transform.rotation = Quat::from_rotation_y(door.closed_yaw + door.open_angle);
     }
 }
 
@@ -314,4 +310,82 @@ pub fn spawn_convenience_store(
     ));
 
     interior_entity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use std::f32::consts::PI;
+    use std::time::Duration;
+
+    /// 每一幀固定 0.05 秒；門的開關動畫照真的系統跑
+    fn door_app(closed_yaw: f32) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                50,
+            )))
+            .add_systems(Update, door_animation_system);
+        let door = app
+            .world_mut()
+            .spawn((
+                Transform::from_rotation(Quat::from_rotation_y(closed_yaw)),
+                Door {
+                    closed_yaw,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        (app, door)
+    }
+
+    fn run_until(app: &mut App, door: Entity, state: DoorState) {
+        for _ in 0..100 {
+            app.update();
+            if app.world().get::<Door>(door).unwrap().state == state {
+                return;
+            }
+        }
+        panic!("門一直沒變成 {state:?}");
+    }
+
+    fn set_state(app: &mut App, door: Entity, state: DoorState) {
+        app.world_mut().get_mut::<Door>(door).unwrap().state = state;
+    }
+
+    fn rotation(app: &App, door: Entity) -> Quat {
+        app.world().get::<Transform>(door).unwrap().rotation
+    }
+
+    #[test]
+    fn a_door_swings_open_and_shut_around_the_angle_it_was_closed_at() {
+        // 四個方向的門：開到關著的角度再轉 90 度，關回關著的角度；中途不會先跳到別的角度
+        for closed_yaw in [0.0, FRAC_PI_2, PI, -FRAC_PI_2] {
+            let closed = Quat::from_rotation_y(closed_yaw);
+            let (mut app, door) = door_app(closed_yaw);
+            set_state(&mut app, door, DoorState::Opening);
+            app.update();
+            let swung = rotation(&app, door).angle_between(closed);
+            assert!(
+                swung > 0.0 && swung < 0.5,
+                "關著的角度 {closed_yaw}：開門第一幀轉了 {swung}"
+            );
+            run_until(&mut app, door, DoorState::Open);
+            let open = Quat::from_rotation_y(closed_yaw + FRAC_PI_2);
+            assert!(
+                rotation(&app, door).angle_between(open) < 1e-3,
+                "關著的角度 {closed_yaw}：全開時是 {:?}",
+                rotation(&app, door)
+            );
+            set_state(&mut app, door, DoorState::Closing);
+            run_until(&mut app, door, DoorState::Closed);
+            assert!(
+                rotation(&app, door).angle_between(closed) < 1e-3,
+                "關著的角度 {closed_yaw}：關好時是 {:?}",
+                rotation(&app, door)
+            );
+        }
+    }
 }

@@ -508,10 +508,16 @@ fn graffiti_wall_stands_inside_the_film_park() {
 
 #[test]
 fn neon_sign_hangs_just_outside_the_front_wall() {
-    // 萬年大樓朝東：東牆在 X −76.8，招牌厚 0.3、背面離牆 0.1 → 中心在 X −76.55；高 35 m 的七成
-    let (pos, yaw) = neon_sign_placement(&ximending_layout(), "萬年大樓", Vec3::new(6.0, 1.5, 0.3));
+    // 萬年大樓朝東：東牆在 X −76.8，招牌厚 0.3、背面離牆 0.1 → 中心在 X −76.55；整面牆高 35 m 的七成
+    let layout = ximending_layout();
+    let wannien = layout.building("萬年大樓");
+    let size = Vec3::new(6.0, 1.5, 0.3);
+    let (pos, yaw) = neon_sign_placement(wannien, 35.0, size);
     assert!(pos.distance(Vec3::new(-76.55, 24.5, 17.55)) < 1e-3, "{pos}");
     assert!(close(yaw, std::f32::consts::FRAC_PI_2));
+    // 整面牆只到 10 m（上半部縮進去）時掛在 10 m 的七成，不照整棟的高度
+    let (low, _) = neon_sign_placement(wannien, 10.0, size);
+    assert!(low.distance(Vec3::new(-76.55, 7.0, 17.55)) < 1e-3, "{low}");
 }
 
 #[test]

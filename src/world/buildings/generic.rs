@@ -13,12 +13,25 @@ pub fn generic_shape_for(name: &str) -> u32 {
     (name_hash(name) >> 16) % 3
 }
 
+/// 階梯樓的下層、雙塔的底座佔樓高的比例：只有這一段的正面是整面的牆
+const STEPPED_BASE_SHARE: f32 = 0.6;
+const TWIN_BASE_SHARE: f32 = 0.3;
+
+/// 通用建築正面整面都有牆的高度（離地）：方塊是整棟，階梯到下層頂、雙塔到底座頂
+pub fn generic_full_front_height(name: &str, h: f32) -> f32 {
+    match generic_shape_for(name) {
+        1 => h * STEPPED_BASE_SHARE,
+        2 => h * TWIN_BASE_SHARE,
+        _ => h,
+    }
+}
+
 /// 通用建築 (形狀變體)
 pub fn spawn_generic_building(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -38,14 +51,16 @@ pub fn spawn_generic_building(
             // Stepped (階梯狀)
             // 下層大，上層小
             cmd.spawn((
-                Mesh3d(meshes.add(Cuboid::new(w, h * 0.6, d))),
+                Mesh3d(meshes.add(Cuboid::new(w, h * STEPPED_BASE_SHARE, d))),
                 MeshMaterial3d(main_mat.clone()),
-                Transform::from_translation(pos - Vec3::new(0.0, h * 0.2, 0.0)),
+                at.with_translation(
+                    at.translation - Vec3::new(0.0, h * (1.0 - STEPPED_BASE_SHARE) / 2.0, 0.0),
+                ),
                 GlobalTransform::default(),
                 Visibility::default(),
                 InheritedVisibility::default(),
                 ViewVisibility::default(),
-                Collider::cuboid(w / 2.0, h * 0.3, d / 2.0),
+                Collider::cuboid(w / 2.0, h * STEPPED_BASE_SHARE / 2.0, d / 2.0),
                 Building {
                     name: name.to_string(),
                     building_type: BuildingType::Shop,
@@ -55,7 +70,11 @@ pub fn spawn_generic_building(
             .with_children(|parent| {
                 // 上層
                 parent.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(w * 0.6, h * 0.4, d * 0.6))),
+                    Mesh3d(meshes.add(Cuboid::new(
+                        w * 0.6,
+                        h * (1.0 - STEPPED_BASE_SHARE),
+                        d * 0.6,
+                    ))),
                     MeshMaterial3d(main_mat),
                     Transform::from_xyz(0.0, h * 0.5, 0.0),
                     GlobalTransform::default(),
@@ -66,14 +85,16 @@ pub fn spawn_generic_building(
             // Twin Towers (雙塔)
             cmd.spawn((
                 // 基座
-                Mesh3d(meshes.add(Cuboid::new(w, h * 0.3, d))),
+                Mesh3d(meshes.add(Cuboid::new(w, h * TWIN_BASE_SHARE, d))),
                 MeshMaterial3d(main_mat.clone()),
-                Transform::from_translation(pos - Vec3::new(0.0, h * 0.35, 0.0)),
+                at.with_translation(
+                    at.translation - Vec3::new(0.0, h * (1.0 - TWIN_BASE_SHARE) / 2.0, 0.0),
+                ),
                 GlobalTransform::default(),
                 Visibility::default(),
                 InheritedVisibility::default(),
                 ViewVisibility::default(),
-                Collider::cuboid(w / 2.0, h * 0.15, d / 2.0),
+                Collider::cuboid(w / 2.0, h * TWIN_BASE_SHARE / 2.0, d / 2.0),
                 Building {
                     name: name.to_string(),
                     building_type: BuildingType::Shop,
@@ -83,14 +104,14 @@ pub fn spawn_generic_building(
             .with_children(|parent| {
                 // 左塔
                 parent.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(w * 0.3, h * 0.7, d * 0.3))),
+                    Mesh3d(meshes.add(Cuboid::new(w * 0.3, h * (1.0 - TWIN_BASE_SHARE), d * 0.3))),
                     MeshMaterial3d(main_mat.clone()),
                     Transform::from_xyz(-w * 0.25, h * 0.5, 0.0),
                     GlobalTransform::default(),
                 ));
                 // 右塔
                 parent.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(w * 0.3, h * 0.7, d * 0.3))),
+                    Mesh3d(meshes.add(Cuboid::new(w * 0.3, h * (1.0 - TWIN_BASE_SHARE), d * 0.3))),
                     MeshMaterial3d(main_mat),
                     Transform::from_xyz(w * 0.25, h * 0.5, 0.0),
                     GlobalTransform::default(),
@@ -102,7 +123,7 @@ pub fn spawn_generic_building(
             cmd.spawn((
                 Mesh3d(meshes.add(Cuboid::new(w, h, d))),
                 MeshMaterial3d(main_mat.clone()),
-                Transform::from_translation(pos),
+                at,
                 GlobalTransform::default(),
                 Visibility::default(),
                 InheritedVisibility::default(),

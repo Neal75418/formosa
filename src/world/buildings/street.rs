@@ -1,4 +1,4 @@
-//! 一般建築（錨點與沿街補滿的街屋）：方塊加外牆貼圖。
+//! 一般建築（錨點與沿街補滿的街屋）：方塊加外牆貼圖，矮的約三成在屋頂加蓋鐵皮屋與水塔。
 //! 幾百棟一起蓋，所以牆面材質依牆色與亮燈分組共用、mesh 依尺寸共用
 
 use std::collections::HashMap;
@@ -7,12 +7,110 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
 use super::facade::{
-    apply_facade_uvs, hash_pick, name_hash, FacadeTextures, FACADE_PALETTE, WALL_ROUGHNESS,
+    apply_facade_uvs, hash_pick, name_hash, FacadeTextures, FACADE_PALETTE, FLOOR_HEIGHT,
+    WALL_ROUGHNESS,
 };
-use crate::world::{Building, BuildingType, BuildingWindow, PlacedBuilding};
+use crate::world::{face_center, Building, BuildingType, BuildingWindow, PlacedBuilding, Side};
 
 /// 同一種牆色再分幾組：各組夜間亮不亮燈各自決定
 pub const LIGHT_GROUPS: u32 = 4;
+
+/// 頂樓加蓋的標記：建築量體的一部分（有碰撞體），不是另一棟建築，所以不掛 `Building`
+#[derive(Component)]
+pub struct RooftopShed;
+
+/// 頂樓加蓋與水塔擺在哪：相對建築中心，軸向是世界的 X、Z
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RooftopShedPlan {
+    /// 加蓋方塊的中心
+    pub center: Vec3,
+    /// 加蓋方塊的大小（x 沿世界 X、z 沿世界 Z）
+    pub size: Vec3,
+    /// 水塔座底的中心
+    pub tank_base: Vec3,
+    /// 鐵皮色（`SHED_COLOURS` 的第幾個）
+    pub colour: usize,
+}
+
+/// 幾層以下的才加蓋
+const SHED_MAX_FLOORS: f32 = 5.0;
+/// 十棟裡挑幾棟加蓋（照名稱挑）
+const SHED_PICKS_IN_TEN: u32 = 3;
+const SHED_HEIGHT: f32 = 3.0;
+/// 兩側與背面往內退
+const SHED_SETBACK: f32 = 0.5;
+/// 正面留成露台：進深的幾分之一
+const SHED_TERRACE_SHARE: f32 = 1.0 / 3.0;
+/// 水塔中心離加蓋背緣、離沿正面方向座標較大那一端的距離
+const TANK_INSET: f32 = 1.0;
+const TANK_RADIUS: f32 = 0.6;
+const TANK_HEIGHT: f32 = 1.4;
+/// 水塔座（寬、高、深）
+const TANK_STAND: Vec3 = Vec3::new(1.2, 0.5, 1.2);
+
+/// 鐵皮加蓋的三種顏色：藍、灰白、鏽紅
+pub const SHED_COLOURS: [Color; 3] = [
+    Color::srgb(0.30, 0.45, 0.62),
+    Color::srgb(0.74, 0.74, 0.71),
+    Color::srgb(0.56, 0.31, 0.23),
+];
+
+/// 這棟一般建築加不加頂樓加蓋、加在哪：5 層以下、照名稱挑約三成
+pub fn rooftop_shed(building: &PlacedBuilding) -> Option<RooftopShedPlan> {
+    let floors = (building.size.y / FLOOR_HEIGHT).round();
+    if floors > SHED_MAX_FLOORS || hash_pick(&building.name, "頂樓加蓋", 10) >= SHED_PICKS_IN_TEN
+    {
+        return None;
+    }
+    let facing = building.facing;
+    let rect = building.rect();
+    let terrace = building.front_size().z * SHED_TERRACE_SHARE;
+    let setback = |side: Side| {
+        if side == facing {
+            terrace
+        } else {
+            SHED_SETBACK
+        }
+    };
+    let shed = Rect::new(
+        rect.min.x + setback(Side::West),
+        rect.min.y + setback(Side::North),
+        rect.max.x - setback(Side::East),
+        rect.max.y - setback(Side::South),
+    );
+    // 水塔：背緣往正面 1 m、沿著正面方向座標較大的那一端往回 1 m
+    let off_back = face_center(shed, facing.opposite()) + facing.outward() * TANK_INSET;
+    let tank = match facing {
+        Side::North | Side::South => Vec2::new(shed.max.x - TANK_INSET, off_back.y),
+        Side::East | Side::West => Vec2::new(off_back.x, shed.max.y - TANK_INSET),
+    };
+    let roof = building.size.y / 2.0;
+    let centre = shed.center();
+    let origin = Vec2::new(building.pos.x, building.pos.z);
+    let tank = tank - origin;
+    Some(RooftopShedPlan {
+        center: Vec3::new(
+            centre.x - origin.x,
+            roof + SHED_HEIGHT / 2.0,
+            centre.y - origin.y,
+        ),
+        size: Vec3::new(shed.width(), SHED_HEIGHT, shed.height()),
+        tank_base: Vec3::new(tank.x, roof + SHED_HEIGHT, tank.y),
+        colour: hash_pick(&building.name, "鐵皮色", SHED_COLOURS.len() as u32) as usize,
+    })
+}
+
+/// 水塔：座上放一個不鏽鋼圓柱，合成一個 mesh；原點在座底中心
+fn water_tank_mesh() -> Mesh {
+    let mut tank = Mesh::from(Cuboid::new(TANK_STAND.x, TANK_STAND.y, TANK_STAND.z))
+        .translated_by(Vec3::Y * TANK_STAND.y / 2.0);
+    tank.merge(
+        &Mesh::from(Cylinder::new(TANK_RADIUS, TANK_HEIGHT))
+            .translated_by(Vec3::Y * (TANK_STAND.y + TANK_HEIGHT / 2.0)),
+    )
+    .expect("方塊與圓柱的頂點屬性一樣");
+    tank
+}
 
 /// 蓋出每一棟一般建築：位置與大小照地圖資料，牆色與亮燈分組由名稱（建地編號）決定。
 /// `Building` 的名字留空，世界名牌才不會替每一棟街屋都掛一塊
@@ -26,8 +124,7 @@ pub fn spawn_street_buildings(
     // (牆色, 亮燈分組) → 材質；尺寸（公分）→ mesh
     let mut walls: HashMap<(u32, u32), Handle<StandardMaterial>> = HashMap::new();
     let mut blocks: HashMap<[i32; 3], Handle<Mesh>> = HashMap::new();
-    #[allow(clippy::cast_possible_truncation)]
-    let centimetres = |metres: f32| (metres * 100.0).round() as i32;
+    let mut rooftop = RooftopAssets::default();
     for building in buildings {
         #[allow(clippy::cast_possible_truncation)]
         let group = (
@@ -52,11 +149,7 @@ pub fn spawn_street_buildings(
             .clone();
         let size = building.size;
         let block = blocks
-            .entry([
-                centimetres(size.x),
-                centimetres(size.y),
-                centimetres(size.z),
-            ])
+            .entry(centimetres(size))
             .or_insert_with(|| {
                 let mut mesh = Mesh::from(Cuboid::new(size.x, size.y, size.z));
                 apply_facade_uvs(&mut mesh);
@@ -77,6 +170,83 @@ pub fn spawn_street_buildings(
         if first_of_its_wall {
             entity.insert(BuildingWindow::residential());
         }
+        if let Some(plan) = rooftop_shed(building) {
+            rooftop.spawn_on(&mut entity, &plan, meshes, materials);
+        }
+    }
+}
+
+/// 尺寸換成公分，當共用 mesh 的鍵
+#[allow(clippy::cast_possible_truncation)]
+fn centimetres(size: Vec3) -> [i32; 3] {
+    size.to_array()
+        .map(|metres| (metres * 100.0).round() as i32)
+}
+
+/// 頂樓加蓋與水塔共用的資產：加蓋的 mesh 依尺寸（公分）、材質依顏色，水塔全部一份
+#[derive(Default)]
+struct RooftopAssets {
+    sheds: HashMap<[i32; 3], Handle<Mesh>>,
+    colours: HashMap<usize, Handle<StandardMaterial>>,
+    tank: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
+}
+
+impl RooftopAssets {
+    /// 在建築上掛加蓋（有碰撞體）與水塔（沒有）兩個子實體
+    fn spawn_on(
+        &mut self,
+        building: &mut EntityCommands,
+        plan: &RooftopShedPlan,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+    ) {
+        let shed_mesh = self
+            .sheds
+            .entry(centimetres(plan.size))
+            .or_insert_with(|| meshes.add(Cuboid::from_size(plan.size)))
+            .clone();
+        let metal = self
+            .colours
+            .entry(plan.colour)
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: SHED_COLOURS[plan.colour],
+                    perceptual_roughness: 0.6,
+                    metallic: 0.3,
+                    ..default()
+                })
+            })
+            .clone();
+        let (tank_mesh, tank_material) = self
+            .tank
+            .get_or_insert_with(|| {
+                (
+                    meshes.add(water_tank_mesh()),
+                    materials.add(StandardMaterial {
+                        base_color: Color::srgb(0.78, 0.79, 0.80),
+                        perceptual_roughness: 0.35,
+                        metallic: 0.8,
+                        ..default()
+                    }),
+                )
+            })
+            .clone();
+        building.with_children(|roof| {
+            roof.spawn((
+                Mesh3d(shed_mesh),
+                MeshMaterial3d(metal),
+                Transform::from_translation(plan.center),
+                Visibility::default(),
+                Collider::cuboid(plan.size.x / 2.0, plan.size.y / 2.0, plan.size.z / 2.0),
+                RooftopShed,
+            ));
+            roof.spawn((
+                Mesh3d(tank_mesh),
+                MeshMaterial3d(tank_material),
+                Transform::from_translation(plan.tank_base),
+                Visibility::default(),
+            ));
+        });
     }
 }
 
@@ -85,6 +255,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use bevy::asset::AssetId;
+    use bevy::camera::primitives::MeshAabb;
     use bevy::ecs::system::RunSystemOnce;
     use bevy::mesh::VertexAttributeValues;
     use bevy_rapier3d::prelude::Collider;
@@ -184,7 +355,7 @@ mod tests {
         ]);
         let world = app.world_mut();
         let mut handles: Vec<(f32, Handle<Mesh>)> = world
-            .query::<(&Transform, &Mesh3d)>()
+            .query_filtered::<(&Transform, &Mesh3d), With<Building>>()
             .iter(world)
             .map(|(t, m)| (t.translation.x, m.0.clone()))
             .collect();
@@ -220,7 +391,7 @@ mod tests {
         let mut app = built(buildings.clone());
         let world = app.world_mut();
         let by_x: HashMap<i32, Handle<StandardMaterial>> = world
-            .query::<(&Transform, &MeshMaterial3d<StandardMaterial>)>()
+            .query_filtered::<(&Transform, &MeshMaterial3d<StandardMaterial>), With<Building>>()
             .iter(world)
             .map(|(t, m)| (t.translation.x as i32, m.0.clone()))
             .collect();
@@ -245,7 +416,7 @@ mod tests {
         let mut app = built(two_hundred());
         let world = app.world_mut();
         let all: HashSet<AssetId<StandardMaterial>> = world
-            .query::<&MeshMaterial3d<StandardMaterial>>()
+            .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<Building>>()
             .iter(world)
             .map(|m| m.0.id())
             .collect();
@@ -258,5 +429,220 @@ mod tests {
         // 夜間亮燈是改材質：同一個材質有兩個控制者會互相蓋掉，沒有控制者的永遠不亮
         assert_eq!(controlled.len(), all.len());
         assert_eq!(controlled.iter().copied().collect::<HashSet<_>>(), all);
+    }
+
+    /// 面寬 9、進深 12、高 14（4 層）的一般建築，正面朝 facing
+    fn low(name: &str, facing: Side) -> PlacedBuilding {
+        let (width, depth) = (9.0, 12.0);
+        let size = match facing {
+            Side::East | Side::West => Vec3::new(depth, 14.0, width),
+            Side::North | Side::South => Vec3::new(width, 14.0, depth),
+        };
+        PlacedBuilding {
+            name: name.to_string(),
+            pos: Vec3::new(-30.0, 7.0, 50.0),
+            size,
+            facing,
+        }
+    }
+
+    /// 名字裡挑得到加蓋的（picked）或挑不到的
+    fn names(picked: bool) -> impl Iterator<Item = String> {
+        (0..10_000)
+            .map(|i| format!("w{i}"))
+            .filter(move |n| (hash_pick(n, "頂樓加蓋", 10) < 3) == picked)
+    }
+
+    /// 加蓋在世界裡的外框
+    fn shed_rect(building: &PlacedBuilding, plan: &RooftopShedPlan) -> Rect {
+        let center = building.pos + plan.center;
+        Rect::from_center_size(
+            Vec2::new(center.x, center.z),
+            Vec2::new(plan.size.x, plan.size.z),
+        )
+    }
+
+    #[test]
+    fn about_three_in_ten_low_street_buildings_picked_by_name_get_a_rooftop_shed() {
+        for name in names(true).take(20) {
+            for floors in 1..=5u8 {
+                let mut building = low(&name, Side::South);
+                building.size.y = f32::from(floors) * 3.5;
+                assert!(rooftop_shed(&building).is_some(), "{name} {floors} 層");
+            }
+            let mut tall = low(&name, Side::South);
+            tall.size.y = 6.0 * 3.5;
+            assert_eq!(rooftop_shed(&tall), None, "{name} 6 層不加");
+        }
+        for name in names(false).take(20) {
+            assert_eq!(rooftop_shed(&low(&name, Side::South)), None, "{name}");
+        }
+        let picked = (0..1000)
+            .filter(|i| rooftop_shed(&low(&format!("w{i}"), Side::South)).is_some())
+            .count();
+        assert!((250..=350).contains(&picked), "一千棟有 {picked} 棟加蓋");
+    }
+
+    #[test]
+    fn a_rooftop_shed_sits_on_the_roof_back_from_the_front_sides_and_back() {
+        let name = names(true).next().unwrap();
+        for facing in Side::ALL {
+            let building = low(&name, facing);
+            let plan = rooftop_shed(&building).unwrap();
+            let rect = building.rect();
+            let depth = 12.0;
+            // 每一面往內退多少：正面退進深的 1/3 當露台，其他三面各 0.5 m
+            let setback = |side: Side| if side == facing { depth / 3.0 } else { 0.5 };
+            let want = Rect::new(
+                rect.min.x + setback(Side::West),
+                rect.min.y + setback(Side::North),
+                rect.max.x - setback(Side::East),
+                rect.max.y - setback(Side::South),
+            );
+            let got = shed_rect(&building, &plan);
+            assert!(
+                got.min.distance(want.min) < 1e-4 && got.max.distance(want.max) < 1e-4,
+                "朝 {facing:?}：加蓋 {got:?}，應是 {want:?}"
+            );
+            assert!((plan.size.y - 3.0).abs() < 1e-4, "高 {}", plan.size.y);
+            let bottom = plan.center.y - plan.size.y / 2.0;
+            assert!(
+                (bottom - 7.0).abs() < 1e-4,
+                "朝 {facing:?}：底在 {bottom}，屋頂在 7"
+            );
+        }
+    }
+
+    #[test]
+    fn the_water_tank_stands_a_metre_in_from_the_shed_back_and_its_far_end() {
+        let name = names(true).next().unwrap();
+        for facing in Side::ALL {
+            let building = low(&name, facing);
+            let plan = rooftop_shed(&building).unwrap();
+            let shed = shed_rect(&building, &plan);
+            let tank = building.pos + plan.tank_base;
+            let back = match facing {
+                Side::North => shed.max.y - tank.z,
+                Side::South => tank.z - shed.min.y,
+                Side::West => shed.max.x - tank.x,
+                Side::East => tank.x - shed.min.x,
+            };
+            // 沿著正面的方向：座標較大的那一端
+            let far_end = match facing {
+                Side::North | Side::South => shed.max.x - tank.x,
+                Side::West | Side::East => shed.max.y - tank.z,
+            };
+            assert!(
+                (back - 1.0).abs() < 1e-4 && (far_end - 1.0).abs() < 1e-4,
+                "朝 {facing:?}：離背緣 {back}、離遠端 {far_end}"
+            );
+            let top = plan.center.y + plan.size.y / 2.0;
+            assert!((plan.tank_base.y - top).abs() < 1e-4, "水塔座底貼加蓋頂");
+        }
+    }
+
+    #[test]
+    fn a_rooftop_shed_and_water_tank_hang_on_their_building_and_only_the_shed_is_solid() {
+        let name = names(true).next().unwrap();
+        let building = low(&name, Side::East);
+        let plan = rooftop_shed(&building).unwrap();
+        let mut app = built(vec![building.clone()]);
+        let world = app.world_mut();
+        let parent = world
+            .query_filtered::<Entity, With<Building>>()
+            .single(world)
+            .unwrap();
+        let children: Vec<(Entity, Transform, bool, Option<Collider>, Handle<Mesh>)> = world
+            .query::<(
+                Entity,
+                &ChildOf,
+                &Transform,
+                Has<RooftopShed>,
+                Option<&Collider>,
+                &Mesh3d,
+            )>()
+            .iter(world)
+            .map(|(entity, child_of, t, shed, collider, mesh)| {
+                assert_eq!(child_of.parent(), parent);
+                (entity, *t, shed, collider.cloned(), mesh.0.clone())
+            })
+            .collect();
+        assert_eq!(children.len(), 2, "加蓋與水塔");
+        // mesh 的外框（本地座標）：(最小角, 最大角)
+        let bounds = |mesh: &Handle<Mesh>| {
+            let aabb = world
+                .resource::<Assets<Mesh>>()
+                .get(mesh)
+                .and_then(MeshAabb::compute_aabb)
+                .expect("有頂點");
+            (Vec3::from(aabb.min()), Vec3::from(aabb.max()))
+        };
+        let (_, shed, _, collider, shed_mesh) = children
+            .iter()
+            .find(|(_, _, shed, ..)| *shed)
+            .expect("有加蓋");
+        assert_eq!(shed.translation, plan.center);
+        let half = collider
+            .as_ref()
+            .and_then(Collider::as_cuboid)
+            .expect("加蓋是實心方塊")
+            .half_extents();
+        assert!((half * 2.0).distance(plan.size) < 1e-4);
+        // 朝東時世界 X（進深那一軸）和 Z 不一樣長：看得到的鐵皮屋要和碰撞體一樣大
+        let (min, max) = bounds(shed_mesh);
+        assert!(
+            min.distance(-plan.size / 2.0) < 1e-4 && max.distance(plan.size / 2.0) < 1e-4,
+            "加蓋 mesh 外框 {min}～{max}，應是 ±{}",
+            plan.size / 2.0
+        );
+        let (tank, tank_transform, _, tank_collider, tank_mesh) = children
+            .iter()
+            .find(|(_, _, shed, ..)| !*shed)
+            .expect("有水塔");
+        assert_eq!(tank_transform.translation, plan.tank_base);
+        assert!(tank_collider.is_none(), "水塔沒有碰撞體");
+        // 原點在架子底面中心：架子 0.5 m 高，上面的桶子 1.4 m，寬都是 1.2 m
+        let (min, max) = bounds(tank_mesh);
+        assert!(
+            min.distance(Vec3::new(-0.6, 0.0, -0.6)) < 1e-4
+                && max.distance(Vec3::new(0.6, 1.9, 0.6)) < 1e-4,
+            "水塔 mesh 外框 {min}～{max}"
+        );
+        assert!(
+            world.get::<Building>(*tank).is_none(),
+            "子實體都不掛 Building"
+        );
+    }
+
+    #[test]
+    fn rooftop_sheds_share_meshes_by_size_and_three_metal_colours_and_one_tank() {
+        // 兩百棟一樣大，再加一棟面寬不同、挑得到加蓋的
+        let mut buildings = two_hundred();
+        buildings.push(low(&names(true).next().unwrap(), Side::South));
+        let planned = buildings
+            .iter()
+            .filter(|b| rooftop_shed(b).is_some())
+            .count();
+        let mut app = built(buildings);
+        let world = app.world_mut();
+        let sheds: Vec<(AssetId<Mesh>, AssetId<StandardMaterial>)> = world
+            .query_filtered::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>), With<RooftopShed>>()
+            .iter(world)
+            .map(|(m, s)| (m.0.id(), s.0.id()))
+            .collect();
+        assert_eq!(sheds.len(), planned);
+        assert!(planned > 30, "兩百棟只有 {planned} 棟加蓋");
+        let meshes: HashSet<_> = sheds.iter().map(|s| s.0).collect();
+        let colours: HashSet<_> = sheds.iter().map(|s| s.1).collect();
+        assert_eq!(meshes.len(), 2, "同尺寸的加蓋共用 mesh、不同尺寸各一份");
+        assert_eq!(colours.len(), 3, "鐵皮三種顏色");
+        let tanks: Vec<(AssetId<Mesh>, AssetId<StandardMaterial>)> = world
+            .query_filtered::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>), (With<ChildOf>, Without<RooftopShed>)>()
+            .iter(world)
+            .map(|(m, s)| (m.0.id(), s.0.id()))
+            .collect();
+        assert_eq!(tanks.len(), planned);
+        assert_eq!(tanks.iter().map(|t| t.0).collect::<HashSet<_>>().len(), 1);
+        assert_eq!(tanks.iter().map(|t| t.1).collect::<HashSet<_>>().len(), 1);
     }
 }

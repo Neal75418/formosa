@@ -12,7 +12,7 @@ pub fn spawn_wannien(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -28,7 +28,7 @@ pub fn spawn_wannien(
             perceptual_roughness: 0.6,
             ..default()
         })),
-        Transform::from_translation(pos),
+        at,
         GlobalTransform::default(),
         Visibility::default(),
         InheritedVisibility::default(),
@@ -91,13 +91,13 @@ pub fn spawn_donki(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(1.0, 0.8, 0.0), // 唐吉鮮黃
         ..default()
@@ -163,13 +163,13 @@ pub fn spawn_cinema(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.1, 0.05, 0.1), // 暗色背景
         ..default()
@@ -203,7 +203,7 @@ pub fn spawn_game_center(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -216,7 +216,7 @@ pub fn spawn_game_center(
         Color::srgb(1.0, 0.4, 0.1) // 橘色 (湯姆熊風格)
     };
 
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: main_color,
         ..default()
@@ -258,13 +258,13 @@ pub fn spawn_claw_machine(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.9, 0.5, 0.9), // 粉紫色
         ..default()
@@ -384,7 +384,16 @@ mod tests {
     fn donki_signs_same_every_launch() {
         let donki = || {
             child_parts(|c, m, s| {
-                spawn_donki(c, m, s, Vec3::ZERO, 28.0, 35.0, 22.0, "Don Don Donki");
+                spawn_donki(
+                    c,
+                    m,
+                    s,
+                    Transform::IDENTITY,
+                    28.0,
+                    35.0,
+                    22.0,
+                    "Don Don Donki",
+                );
             })
         };
         let first = donki();
@@ -396,7 +405,7 @@ mod tests {
     fn claw_machine_lights_same_every_launch() {
         let claw = || {
             child_parts(|c, m, s| {
-                spawn_claw_machine(c, m, s, Vec3::ZERO, 8.0, 10.0, 8.0, "夾娃娃機");
+                spawn_claw_machine(c, m, s, Transform::IDENTITY, 8.0, 10.0, 8.0, "夾娃娃機");
             })
         };
         let first = claw();

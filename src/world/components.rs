@@ -276,6 +276,10 @@ pub struct Door {
     pub is_locked: bool,
     /// 門當前狀態
     pub state: DoorState,
+    /// 關著時繞 Y 軸的角度（跟著建築正面）
+    pub closed_yaw: f32,
+    /// 開了多少（0 是關著，π/2 是全開）
+    pub open_angle: f32,
 }
 
 /// 門狀態
@@ -295,6 +299,8 @@ impl Default for Door {
             interact_radius: 2.0,
             is_locked: false,
             state: DoorState::Closed,
+            closed_yaw: 0.0,
+            open_angle: 0.0,
         }
     }
 }

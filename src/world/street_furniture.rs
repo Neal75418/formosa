@@ -369,7 +369,7 @@ pub fn spawn_parking_garage(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -382,7 +382,7 @@ pub fn spawn_parking_garage(
             base_color: Color::srgb(0.5, 0.5, 0.55),
             ..default()
         })),
-        Transform::from_translation(pos),
+        at,
         GlobalTransform::default(),
         Visibility::default(),
         Collider::cuboid(w / 2.0, h / 2.0, d / 2.0),

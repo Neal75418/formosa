@@ -2,7 +2,9 @@
 
 use bevy::prelude::*;
 
-use crate::world::buildings::{spawn_rich_building, spawn_street_buildings, FacadeTextures};
+use crate::world::buildings::{
+    full_front_wall_height, spawn_rich_building, spawn_street_buildings, FacadeTextures,
+};
 use crate::world::{neon_sign_placement, spawn_neon_sign, MapLayout, NeonSign};
 
 /// 建築生成：地圖資料裡的每一棟地標（各有造型），以及錨點與街屋（方塊加外牆貼圖）。
@@ -15,9 +17,7 @@ pub(super) fn setup_buildings(
     layout: &MapLayout,
 ) {
     for b in &layout.buildings {
-        spawn_rich_building(
-            commands, meshes, materials, b.pos, b.size.x, b.size.y, b.size.z, &b.name,
-        );
+        spawn_rich_building(commands, meshes, materials, b);
     }
     spawn_street_buildings(
         commands,
@@ -76,7 +76,8 @@ pub(super) fn setup_neon_signs(
 
     let count = neon_signs.len();
     for (building, size, text, neon) in neon_signs {
-        let (position, yaw) = neon_sign_placement(layout, building, size);
+        let building = layout.building(building);
+        let (position, yaw) = neon_sign_placement(building, full_front_wall_height(building), size);
         spawn_neon_sign(commands, meshes, materials, position, yaw, size, text, neon);
     }
     info!("✨ 已生成 {} 個霓虹燈招牌", count);

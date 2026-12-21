@@ -11,7 +11,8 @@ use crate::ai::CoverPoint;
 use crate::environment::DestructibleId;
 use crate::pedestrian::{PathfindingGrid, PedestrianPaths, PointsOfInterest};
 use crate::world::{
-    lamppost_points, rects_overlap, segment_rect, Building, MapLayout, StreetFurniture, StreetLight,
+    collider_footprint, lamppost_points, segment_rect, Building, MapLayout, StreetFurniture,
+    StreetLight,
 };
 
 /// 東西「在建築裡」的判定留一點餘裕：貼著牆面的（招牌、櫥窗玻璃）不算
@@ -59,22 +60,14 @@ pub(super) fn xz(v: Vec3) -> Vec2 {
     Vec2::new(v.x, v.z)
 }
 
-/// 蓋出來的建築與它們的 XZ 外框，用建築實體的碰撞體算（不經地圖資料另外蓋的建築也會算進來）
-fn building_rects(app: &mut App) -> Vec<(String, Rect)> {
+/// 蓋出來的建築與它們的 XZ 外框，用建築實體的碰撞體在世界裡的外框算（不經地圖資料另外蓋的建築也會算進來）
+pub(super) fn building_rects(app: &mut App) -> Vec<(String, Rect)> {
     let world = app.world_mut();
     world
         .query::<(&Building, &GlobalTransform, &Collider)>()
         .iter(world)
         .map(|(building, global, collider)| {
-            let half = collider
-                .as_cuboid()
-                .unwrap_or_else(|| panic!("{} 的碰撞體不是方塊", building.name))
-                .half_extents();
-            let center = xz(global.translation());
-            (
-                building.name.clone(),
-                Rect::from_center_half_size(center, Vec2::new(half.x, half.z)),
-            )
+            (building.name.clone(), collider_footprint(collider, global))
         })
         .collect()
 }
@@ -102,81 +95,6 @@ pub(super) fn positions_of<T: Component>(app: &mut App) -> Vec<Vec3> {
         .iter(world)
         .map(GlobalTransform::translation)
         .collect()
-}
-
-#[test]
-fn every_landmark_in_the_data_is_built() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let built = building_rects(&mut app);
-    for landmark in &layout.buildings {
-        assert!(
-            built.iter().any(|(name, _)| *name == landmark.name),
-            "{} 沒蓋出來",
-            landmark.name
-        );
-    }
-}
-
-#[test]
-fn every_street_building_in_the_data_is_built() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let world = app.world_mut();
-    // 一般建築不掛名字；每一棟的位置和碰撞體大小要和地圖資料一樣
-    let built: Vec<(Vec3, Vec3)> = world
-        .query::<(&Building, &GlobalTransform, &Collider)>()
-        .iter(world)
-        .filter(|(building, ..)| building.name.is_empty())
-        .map(|(_, transform, collider)| {
-            let half = collider.as_cuboid().expect("要是方塊").half_extents();
-            (transform.translation(), half * 2.0)
-        })
-        .collect();
-    assert_eq!(built.len(), layout.street_buildings.len());
-    assert!(built.len() > 300, "只有 {} 棟", built.len());
-    for building in &layout.street_buildings {
-        assert!(
-            built
-                .iter()
-                .any(|(pos, size)| pos.distance(building.pos) < 1e-3
-                    && size.distance(building.size) < 1e-3),
-            "{} 沒有蓋出來",
-            building.name
-        );
-    }
-}
-
-#[test]
-fn buildings_do_not_overlap_each_other() {
-    let mut app = built_world();
-    let built = building_rects(&mut app);
-    assert!(built.len() >= 2);
-    for (i, (a, rect_a)) in built.iter().enumerate() {
-        for (b, rect_b) in &built[i + 1..] {
-            assert!(!rects_overlap(*rect_a, *rect_b), "{a} 和 {b} 重疊");
-        }
-    }
-}
-
-#[test]
-fn buildings_stay_off_the_roads_and_inside_the_bounds() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let area = layout.pedestrian_area();
-    for (name, rect) in building_rects(&mut app) {
-        for seg in &layout.segments {
-            assert!(
-                !rects_overlap(rect, segment_rect(seg)),
-                "{name} 壓到 {}",
-                seg.street
-            );
-        }
-        assert!(
-            area.contains(rect.min) && area.contains(rect.max),
-            "{name} 超出邊界"
-        );
-    }
 }
 
 #[test]
@@ -208,56 +126,6 @@ fn solid_things_stay_inside_the_bounds() {
 }
 
 #[test]
-fn neon_signs_hang_on_a_wall() {
-    // 招牌中心要在某棟建築的牆外 0.5 m 以內：不懸空、也不埋在牆裡
-    let mut app = built_world();
-    let buildings = building_rects(&mut app);
-    let world = app.world_mut();
-    let signs: Vec<(String, Vec2)> = world
-        .query::<(&Name, &GlobalTransform)>()
-        .iter(world)
-        .filter(|(name, _)| name.as_str().starts_with("NeonSign_"))
-        .map(|(name, global)| (name.as_str().to_string(), xz(global.translation())))
-        .collect();
-    assert_eq!(signs.len(), 5);
-    for (name, pos) in signs {
-        let gap = buildings
-            .iter()
-            .map(|(_, rect)| signed_distance(*rect, pos))
-            .fold(f32::INFINITY, f32::min);
-        assert!(gap > 0.0 && gap <= 0.5, "{name} 離最近的牆 {gap} m");
-    }
-}
-
-#[test]
-fn neon_sign_lights_are_outside_the_wall() {
-    // 招牌貼著牆掛：它的光源要在牆外（街上那一側），不能落在建築裡
-    let mut app = built_world();
-    let buildings = building_rects(&mut app);
-    let world = app.world_mut();
-    let signs: Vec<Entity> = world
-        .query::<(Entity, &Name)>()
-        .iter(world)
-        .filter(|(_, name)| name.as_str().starts_with("NeonSign_"))
-        .map(|(entity, _)| entity)
-        .collect();
-    let lights: Vec<Vec3> = world
-        .query_filtered::<(&GlobalTransform, &ChildOf), With<PointLight>>()
-        .iter(world)
-        .filter(|(_, parent)| signs.contains(&parent.parent()))
-        .map(|(global, _)| global.translation())
-        .collect();
-    assert_eq!(lights.len(), signs.len());
-    for pos in lights {
-        let gap = buildings
-            .iter()
-            .map(|(_, rect)| signed_distance(*rect, xz(pos)))
-            .fold(f32::INFINITY, f32::min);
-        assert!(gap > 0.5, "招牌的燈 {pos} 離牆 {gap} m");
-    }
-}
-
-#[test]
 fn the_police_release_point_is_in_the_open() {
     // 被逮捕後放人的地方：在邊界內、不在任何建築裡
     let mut app = built_world();
@@ -269,7 +137,7 @@ fn the_police_release_point_is_in_the_open() {
 }
 
 /// 點到外框的有號距離：在外面是正的（到外框的距離），在裡面是負的（到最近一面牆的距離）
-fn signed_distance(r: Rect, p: Vec2) -> f32 {
+pub(super) fn signed_distance(r: Rect, p: Vec2) -> f32 {
     let gap = (r.min - p).max(p - r.max);
     gap.max(Vec2::ZERO).length() + gap.x.max(gap.y).min(0.0)
 }

@@ -11,7 +11,7 @@ pub fn spawn_fast_food(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -25,7 +25,7 @@ pub fn spawn_fast_food(
         (Color::srgb(0.85, 0.15, 0.15), Color::srgb(0.95, 0.95, 0.95)) // 紅+白 (KFC)
     };
 
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: main_color,
         ..default()
@@ -62,7 +62,7 @@ pub fn spawn_convenience_store(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -76,18 +76,19 @@ pub fn spawn_convenience_store(
         Color::srgb(0.2, 0.5, 0.35) // 7-11 綠
     };
 
-    // 創建室內空間
-    let door_pos = pos + Vec3::new(0.0, 1.25, d / 2.0 + 0.3);
+    // 創建室內空間（門與入口在正面，跟著建築轉）
+    let door_pos = at.transform_point(Vec3::new(0.0, 1.25, d / 2.0 + 0.3));
+    let entrance = at.transform_point(Vec3::new(0.0, 0.0, d / 2.0 + 0.8));
     let interior_entity = cmd
         .spawn((
-            Transform::from_translation(pos),
+            at,
             GlobalTransform::default(),
-            InteriorSpace::convenience_store(name, door_pos + Vec3::new(0.0, -1.25, 0.5)),
+            InteriorSpace::convenience_store(name, entrance),
             Name::new(format!("Interior_{name}")),
         ))
         .id();
 
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: main_color,
         ..default()
@@ -127,12 +128,13 @@ pub fn spawn_convenience_store(
     cmd.spawn((
         Mesh3d(meshes.add(Cuboid::new(1.5, 2.5, 0.1))),
         MeshMaterial3d(door_material),
-        Transform::from_translation(door_pos),
+        Transform::from_translation(door_pos).with_rotation(at.rotation),
         GlobalTransform::default(),
         Visibility::default(),
         Door {
             interior_entity: Some(interior_entity),
             interact_radius: 2.5,
+            closed_yaw: at.rotation.to_euler(EulerRot::YXZ).0,
             ..default()
         },
         Name::new(format!("Door_{name}")),
@@ -144,13 +146,13 @@ pub fn spawn_daiso(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.9, 0.4, 0.5), // 粉紅色
         ..default()

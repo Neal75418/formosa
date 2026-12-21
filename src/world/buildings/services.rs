@@ -13,13 +13,13 @@ pub fn spawn_eslite(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.1, 0.3, 0.15), // 深綠
         perceptual_roughness: 0.2,               // 光滑玻璃感
@@ -49,7 +49,7 @@ pub fn spawn_modern_grid(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -69,7 +69,7 @@ pub fn spawn_modern_grid(
             emissive: LinearRgba::from(accent_color) * 2.0,
             ..default()
         })),
-        Transform::from_translation(pos),
+        at,
         GlobalTransform::default(),
         Visibility::default(),
         InheritedVisibility::default(),
@@ -121,13 +121,13 @@ pub fn spawn_hotel(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.3, 0.3, 0.35),
         ..default()
@@ -172,13 +172,13 @@ pub fn spawn_tattoo_shop(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
     name: &str,
 ) {
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: Color::srgb(0.1, 0.08, 0.1), // 深紫黑色
         perceptual_roughness: 0.3,
@@ -231,7 +231,7 @@ pub fn spawn_streetwear_shop(
     cmd: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     mats: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
+    at: Transform,
     w: f32,
     h: f32,
     d: f32,
@@ -245,7 +245,7 @@ pub fn spawn_streetwear_shop(
         Color::srgb(0.15, 0.15, 0.15) // 深灰 (球鞋店)
     };
 
-    let params = BuildingParams { pos, w, h, d, name };
+    let params = BuildingParams { at, w, h, d, name };
     let config = BuildingMaterialConfig {
         base_color: main_color,
         perceptual_roughness: 0.2,

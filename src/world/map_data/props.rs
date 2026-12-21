@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::file::RoadKind;
 use super::geometry::zebra_crossings;
-use super::layout::MapLayout;
+use super::layout::{MapLayout, PlacedBuilding};
 use super::placement::{curb_points, curb_points_by, CurbPoint};
 use crate::world::constants::{PAVING_LIFT, PUDDLE_THICKNESS, PUDDLE_TOP, ROAD_Y};
 
@@ -38,7 +38,7 @@ const GRAFFITI_WALL_Y: f32 = 2.5;
 /// 塗鴉牆離公園邊緣的距離
 const GRAFFITI_WALL_INSET: f32 = 0.5;
 
-/// 招牌中心的高度佔建築高度的比例
+/// 招牌中心的高度佔正面整面牆高度的比例
 const NEON_SIGN_HEIGHT_RATIO: f32 = 0.7;
 /// 招牌背面離牆面的距離
 const NEON_SIGN_WALL_GAP: f32 = 0.1;
@@ -108,16 +108,13 @@ pub fn graffiti_wall_position(layout: &MapLayout) -> Vec3 {
     )
 }
 
-/// 一塊招牌掛在建築正面的位置與朝向（繞 Y 軸的角度）；size 是招牌的 (寬, 高, 厚)
-pub fn neon_sign_placement(layout: &MapLayout, building: &str, size: Vec3) -> (Vec3, f32) {
-    let building = layout.building(building);
+/// 一塊招牌掛在建築正面的位置與朝向（繞 Y 軸的角度）；size 是招牌的 (寬, 高, 厚)。
+/// wall_height 是正面整面都有牆的高度（離地）：上半部縮進去的造型只有下段是整面的牆，
+/// 招牌照它定高度，才不會懸在縮進去的那段前面
+pub fn neon_sign_placement(building: &PlacedBuilding, wall_height: f32, size: Vec3) -> (Vec3, f32) {
     let on_wall = building.front_point(NEON_SIGN_WALL_GAP + size.z / 2.0);
     (
-        Vec3::new(
-            on_wall.x,
-            building.size.y * NEON_SIGN_HEIGHT_RATIO,
-            on_wall.y,
-        ),
+        Vec3::new(on_wall.x, wall_height * NEON_SIGN_HEIGHT_RATIO, on_wall.y),
         building.facing.yaw(),
     )
 }

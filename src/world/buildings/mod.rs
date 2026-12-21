@@ -5,6 +5,8 @@
 mod commercial;
 mod entertainment;
 mod facade;
+#[cfg(test)]
+mod facing_tests;
 mod generic;
 mod services;
 mod street;
@@ -16,7 +18,7 @@ pub use generic::*;
 pub use services::*;
 pub use street::*;
 
-use crate::world::{Building, BuildingType};
+use crate::world::{Building, BuildingType, PlacedBuilding};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
@@ -42,7 +44,8 @@ pub enum BuildingStyle {
 
 /// 建築基礎參數 (消除重複程式碼用)
 pub struct BuildingParams<'a> {
-    pub pos: Vec3,
+    /// 中心與朝向：本地 +Z 是正面，w 沿本地 X、d 沿本地 Z
+    pub at: Transform,
     pub w: f32,
     pub h: f32,
     pub d: f32,
@@ -114,7 +117,7 @@ pub fn spawn_building_base<'a>(
             metallic: config.metallic,
             ..default()
         })),
-        Transform::from_translation(params.pos),
+        params.at,
         GlobalTransform::default(),
         Visibility::default(),
         InheritedVisibility::default(),
@@ -133,59 +136,82 @@ pub fn spawn_rich_building(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
-    width: f32,
-    height: f32,
-    depth: f32,
-    name: &str,
+    building: &PlacedBuilding,
 ) {
+    // 舊造型的門面都畫在本地 +Z：整棟轉向正面，面寬、進深照正面量，碰撞體外框還是地圖資料的外框
+    let at = building.front_transform();
+    let Vec3 {
+        x: width,
+        y: height,
+        z: depth,
+    } = building.front_size();
+    let name = building.name.as_str();
     match match_building_type(name) {
         BuildingStyle::Wannien => {
-            spawn_wannien(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_wannien(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::Donki => {
-            spawn_donki(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_donki(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::Eslite => {
-            spawn_eslite(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_eslite(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::ModernGrid => {
-            spawn_modern_grid(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_modern_grid(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::Cinema => {
-            spawn_cinema(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_cinema(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::Hotel => {
-            spawn_hotel(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_hotel(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::GameCenter => {
-            spawn_game_center(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_game_center(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::TattooShop => {
-            spawn_tattoo_shop(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_tattoo_shop(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::FastFood => {
-            spawn_fast_food(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_fast_food(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::ConvenienceStore => {
-            spawn_convenience_store(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_convenience_store(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::StreetWear => {
-            spawn_streetwear_shop(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_streetwear_shop(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::ClawMachine => {
-            spawn_claw_machine(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_claw_machine(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::Daiso => {
-            spawn_daiso(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_daiso(commands, meshes, materials, at, width, height, depth, name);
         }
         BuildingStyle::ParkingGarage => {
             crate::world::spawn_parking_garage(
-                commands, meshes, materials, pos, width, height, depth, name,
+                commands, meshes, materials, at, width, height, depth, name,
             );
         }
         BuildingStyle::Generic => {
-            spawn_generic_building(commands, meshes, materials, pos, width, height, depth, name);
+            spawn_generic_building(commands, meshes, materials, at, width, height, depth, name);
         }
     }
+}
+
+/// 地標正面整面都有牆的高度（離地）：掛在正面的東西（霓虹招牌）不能超過它，不然會懸在半空
+pub fn full_front_wall_height(building: &PlacedBuilding) -> f32 {
+    match match_building_type(&building.name) {
+        BuildingStyle::Generic => generic_full_front_height(&building.name, building.size.y),
+        _ => building.size.y,
+    }
+}
+
+/// 碰撞體在世界裡的外框（x 是世界 X、y 是世界 Z）：看旋轉，不分形狀
+#[cfg(test)]
+pub(crate) fn collider_footprint(collider: &Collider, at: &GlobalTransform) -> Rect {
+    use bevy_rapier3d::rapier::math::Isometry;
+    let (_, rotation, translation) = at.to_scale_rotation_translation();
+    let aabb = collider
+        .raw
+        .compute_aabb(&Isometry::from_parts(translation.into(), rotation.into()));
+    Rect::new(aabb.mins.x, aabb.mins.z, aabb.maxs.x, aabb.maxs.z)
 }

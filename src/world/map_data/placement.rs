@@ -62,6 +62,20 @@ impl PlacedBuilding {
         )
     }
 
+    /// 以正面為準的大小：x 是面寬、y 是高、z 是進深（正面朝東西時，世界 X、Z 對調）
+    pub fn front_size(&self) -> Vec3 {
+        match self.facing {
+            Side::North | Side::South => self.size,
+            Side::East | Side::West => Vec3::new(self.size.z, self.size.y, self.size.x),
+        }
+    }
+
+    /// 中心在 pos、把本地 +Z 轉向正面的 Transform；配 `front_size` 用
+    pub fn front_transform(&self) -> Transform {
+        Transform::from_translation(self.pos)
+            .with_rotation(Quat::from_rotation_y(self.facing.yaw()))
+    }
+
     /// 正面那面牆往外 distance 公尺的點 (x, z)；distance 是負的就在背面牆外
     pub fn front_point(&self, distance: f32) -> Vec2 {
         let side = if distance >= 0.0 {

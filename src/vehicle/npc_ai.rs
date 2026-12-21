@@ -8,7 +8,7 @@ use super::vehicle_physics::{
 use super::*;
 use crate::core::math::rapier_real_to_f32;
 use crate::core::{WeatherState, COLLISION_GROUP_CHARACTER, COLLISION_GROUP_VEHICLE};
-use crate::world::{Building, MapBounds, RoadsideFixture};
+use crate::world::{Building, MapBounds, RoadsideFixture, RooftopShed};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{Real as RapierReal, *};
 
@@ -22,9 +22,9 @@ pub const OBSTACLE_RAY_GROUPS: CollisionGroups = CollisionGroups::new(
     COLLISION_GROUP_VEHICLE.union(COLLISION_GROUP_CHARACTER),
 );
 
-/// 避障射線另外排除的東西：建築與路邊固定物沒設碰撞群組（預設屬於所有群組），群組擋不掉。
+/// 避障射線另外排除的東西：建築（含頂樓加蓋）與路邊固定物沒設碰撞群組（預設屬於所有群組），群組擋不掉。
 /// 不改它們的群組，是因為屍體與布娃娃只和角色、布娃娃群組碰撞，靠它們屬於所有群組才擋得住
-pub type IgnoredByObstacleRays = Or<(With<Building>, With<RoadsideFixture>)>;
+pub type IgnoredByObstacleRays = Or<(With<Building>, With<RooftopShed>, With<RoadsideFixture>)>;
 
 #[derive(Clone, Copy)]
 enum ObstacleHitKind {

@@ -240,6 +240,61 @@ fn yaw_turns_a_south_facing_front_towards_the_side() {
     assert_eq!(Side::South.yaw(), 0.0);
 }
 
+/// 寬 20（世界 X）、高 7、深 8（世界 Z）的一棟樓，正面朝 facing
+fn placed_facing(facing: Side) -> PlacedBuilding {
+    PlacedBuilding {
+        name: "測試樓".into(),
+        pos: Vec3::new(5.0, 3.5, -9.0),
+        size: Vec3::new(20.0, 7.0, 8.0),
+        facing,
+    }
+}
+
+#[test]
+fn front_size_measures_width_along_the_front_and_depth_away_from_it() {
+    for facing in [Side::North, Side::South] {
+        assert_eq!(
+            placed_facing(facing).front_size(),
+            Vec3::new(20.0, 7.0, 8.0)
+        );
+    }
+    for facing in [Side::East, Side::West] {
+        assert_eq!(
+            placed_facing(facing).front_size(),
+            Vec3::new(8.0, 7.0, 20.0)
+        );
+    }
+}
+
+#[test]
+fn front_transform_turns_local_front_and_sides_onto_the_walls() {
+    // 本地 +Z 半個進深是正面牆的中點、本地 X 半個面寬落在側牆上
+    for facing in Side::ALL {
+        let building = placed_facing(facing);
+        let at = building.front_transform();
+        let size = building.front_size();
+        assert_eq!(at.translation, building.pos, "{facing:?}");
+        let front = at.transform_point(Vec3::Z * size.z / 2.0);
+        let expected = building.front_point(0.0);
+        assert!(
+            Vec2::new(front.x, front.z).distance(expected) < 1e-4,
+            "{facing:?}：正面中點 {front}，應在 {expected}"
+        );
+        let side = at.transform_point(Vec3::X * size.x / 2.0);
+        assert!(
+            !building
+                .rect()
+                .inflate(-1e-3)
+                .contains(Vec2::new(side.x, side.z))
+                && building
+                    .rect()
+                    .inflate(1e-3)
+                    .contains(Vec2::new(side.x, side.z)),
+            "{facing:?}：側牆中點 {side} 不在外框邊上"
+        );
+    }
+}
+
 #[test]
 fn face_center_is_the_middle_of_that_wall() {
     let rect = Rect::new(0.0, 10.0, 20.0, 16.0);

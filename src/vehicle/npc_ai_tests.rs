@@ -3,7 +3,7 @@
 use super::*;
 use crate::core::COLLISION_GROUP_STATIC;
 use crate::vehicle::{NpcVehicle, VehiclePreset};
-use crate::world::{segment_rect, MapLayout, NpcRoute, RoadAxis, RoadKind, Street, SIDEWALK_WIDTH};
+use crate::world::{segment_rect, MapLayout, NpcRoute, SurfaceKind, CURB_WIDTH};
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -323,76 +323,98 @@ fn npc_car_at_any_heading_is_never_held_by_both_signal_phases() {
     }
 }
 
-/// 車行道的範圍：車行路段扣掉兩側人行道；路口方塊裡，一條路的車行道從它有車行路段接進來的
-/// 那一側穿過去（對面是徒步街或沒有路的話，只到橫向那條路的車行道邊緣；四個角落仍是人行道）
+/// 車行道的範圍：拼路面函式產出的車行道（路口裡交會路接進來、補上人行道與分隔島斷口的部分也在內）
 fn carriageway(layout: &MapLayout) -> Vec<Rect> {
-    let asphalt = || {
-        layout
-            .segments
-            .iter()
-            .filter(|seg| seg.kind == RoadKind::Asphalt)
-    };
-    let mut rects: Vec<Rect> = asphalt()
-        .map(|seg| {
-            let road = segment_rect(seg);
-            let inset = match seg.axis {
-                RoadAxis::NorthSouth => Vec2::new(SIDEWALK_WIDTH, 0.0),
-                RoadAxis::EastWest => Vec2::new(0.0, SIDEWALK_WIDTH),
-            };
-            Rect {
-                min: road.min + inset,
-                max: road.max - inset,
-            }
-        })
-        .collect();
-    // street 這條路在路口（沿著它的方向座標是 at，橫向那條路半寬 half）的 (前一側, 後一側)
-    // 有沒有車行路段接進來
-    let arms = |street: &Street, at: f32, half: f32| {
-        let before = asphalt().any(|seg| {
-            seg.street == street.name && seg.from < at - half && seg.to >= at - half - 0.01
-        });
-        let after = asphalt().any(|seg| {
-            seg.street == street.name && seg.to > at + half && seg.from <= at + half + 0.01
-        });
-        (before, after)
-    };
-    // 沿著路的方向，車行道在路口方塊裡的範圍：有路段接進來的那一側到路緣，沒有的那一側退一個人行道寬
-    let span = |at: f32, half: f32, (before, after): (bool, bool)| {
-        let from = at - half + if before { 0.0 } else { SIDEWALK_WIDTH };
-        let to = at + half - if after { 0.0 } else { SIDEWALK_WIDTH };
-        (from, to)
-    };
-    let streets = layout.streets();
-    for ns in streets.iter().filter(|s| s.axis == RoadAxis::NorthSouth) {
-        for ew in streets.iter().filter(|s| s.axis == RoadAxis::EastWest) {
-            let Ok(junction) = layout.junction(&ns.name, &ew.name) else {
-                continue;
-            };
-            let (x, z) = (junction.center.x, junction.center.z);
-            let (half_ns, half_ew) = (junction.ns_width / 2.0, junction.ew_width / 2.0);
-            let ns_arms = arms(ns, z, half_ew);
-            if ns_arms.0 || ns_arms.1 {
-                let (from, to) = span(z, half_ew, ns_arms);
-                rects.push(Rect::new(
-                    x - half_ns + SIDEWALK_WIDTH,
-                    from,
-                    x + half_ns - SIDEWALK_WIDTH,
-                    to,
-                ));
-            }
-            let ew_arms = arms(ew, x, half_ns);
-            if ew_arms.0 || ew_arms.1 {
-                let (from, to) = span(x, half_ns, ew_arms);
-                rects.push(Rect::new(
-                    from,
-                    z - half_ew + SIDEWALK_WIDTH,
-                    to,
-                    z + half_ew - SIDEWALK_WIDTH,
-                ));
-            }
+    layout
+        .road_surfaces()
+        .into_iter()
+        .filter(|s| s.kind == SurfaceKind::Carriageway)
+        .map(|s| s.rect)
+        .collect()
+}
+
+/// 分隔島的範圍：綠色的部分加上圍著它的路緣石
+fn islands(layout: &MapLayout) -> Vec<Rect> {
+    layout
+        .road_surfaces()
+        .into_iter()
+        .filter(|s| s.kind == SurfaceKind::Island)
+        .map(|s| s.rect.inflate(CURB_WIDTH))
+        .collect()
+}
+
+/// 車身中心在分隔島上的紀錄：壓進最深幾公尺（離島邊最近的那一邊；沒上島是 None）、
+/// 在島上走了多遠（離島再上島，中間那段不算）
+#[derive(Default)]
+struct IslandVisit {
+    depth: Option<f32>,
+    path: f32,
+    last: Option<Vec2>,
+}
+
+impl IslandVisit {
+    fn record(&mut self, islands: &[Rect], p: Vec2) {
+        let mut on_island = false;
+        for rect in islands.iter().filter(|rect| rect.contains(p)) {
+            let depth = (p - rect.min).min(rect.max - p).min_element();
+            self.depth = Some(self.depth.map_or(depth, |d| d.max(depth)));
+            on_island = true;
+        }
+        if on_island {
+            self.path += self.last.map_or(0.0, |last| last.distance(p));
+            self.last = Some(p);
+        } else {
+            self.last = None;
         }
     }
-    rects
+
+    fn exceeds(&self, depth_allowed: f32, path_allowed: f32) -> bool {
+        self.depth
+            .is_some_and(|d| d > depth_allowed || self.path > path_allowed)
+    }
+}
+
+#[test]
+fn island_visit_catches_a_shallow_crossing_and_skips_the_gap_between_visits() {
+    // 寬 4.5 m 的島（和中央分隔島連路緣石一樣寬），點每 0.1 m 一個
+    let island = [Rect::new(0.0, 0.0, 4.5, 20.0)];
+    let at = |x: i16, z: i16| Vec2::new(f32::from(x) * 0.1, f32::from(z) * 0.1);
+    // 貼著島端 0.5 m 橫越整個島：只壓進 0.5 m，但在島上走了 4 m 多
+    let mut across = IslandVisit::default();
+    for x in -10..=55 {
+        across.record(&island, at(x, 5));
+    }
+    assert!(
+        across.exceeds(1.0, 3.0),
+        "壓進 {:?} m、走了 {} m",
+        across.depth,
+        across.path
+    );
+    assert!(
+        !across.exceeds(1.0, f32::INFINITY),
+        "只看深度就抓到：壓進 {:?} m",
+        across.depth
+    );
+    // 從島端直直壓進 1.5 m 再停住：只走 1.5 m，要靠深度抓
+    let mut deep = IslandVisit::default();
+    for z in -5..=15 {
+        deep.record(&island, at(22, z));
+    }
+    assert!(
+        deep.exceeds(1.0, 3.0),
+        "壓進 {:?} m、走了 {} m",
+        deep.depth,
+        deep.path
+    );
+    // 沿著島邊上島 1 m、下島走 3 m、再上島 1 m：中間在島外那段不算
+    let mut twice = IslandVisit::default();
+    for (x, zs) in [(2, 10..=20), (-2, 21..=49), (2, 50..=60)] {
+        for z in zs {
+            twice.record(&island, at(x, z));
+        }
+    }
+    assert!((twice.path - 2.0).abs() < 1e-3, "走了 {} m", twice.path);
+    assert!(!twice.exceeds(1.0, 3.0));
 }
 
 /// 一台 NPC 車照正式生成的方式上路（停在路線第一個轉角、車頭朝第二個），繞滿 laps 圈
@@ -455,6 +477,111 @@ fn every_npc_car_laps_its_route_on_the_carriageway() {
 }
 
 #[test]
+fn npc_car_pulling_away_near_a_corner_keeps_its_body_on_the_road() {
+    // 車離轉角不到 waypoint_arrival_distance_sq 開根號的距離就換成下一個轉角當目標；停在這個範圍邊上的車
+    // （等紅燈、前面有車）起步時車速很低，幾乎原地轉過去，之後沿著和下一段車道平行、往彎內偏到這個距離的線開。
+    // 每條路線的每個轉角，讓那台車停在轉角前 0～這個距離的車道上再放行，
+    // 開到下一個轉角之前，車身四個角都要在路的範圍內、車身中心不上分隔島。放行分兩種：照常加速；
+    // 和轉彎途中一直被前方的車煞住（車速壓在 CRAWL，車頭對準新目標才放開），幾乎原地轉，切角最多。
+    // npc_vehicle_motion_system 車速超過 0.5 m/s 才轉向：CRAWL 壓在剛好轉得動的速度
+    const CRAWL: f32 = 0.6;
+    // 迴轉時被煞住，車身中心越過分隔島開口邊緣是已知的限制：實測最深壓進 0.48 m、在島上走 2.02 m，
+    // 各取 1 m、3 m 留餘量。只看深度會漏掉貼著島端橫越過去（中央分隔島連路緣石寬 4.5 m）
+    const U_TURN_ISLAND_DEPTH: f32 = 1.0;
+    const U_TURN_ISLAND_PATH: f32 = 3.0;
+    let layout = crate::world::ximending_layout();
+    let roads: Vec<Rect> = layout.segments.iter().map(segment_rect).collect();
+    let islands = islands(&layout);
+    let arrival = VehicleConfig::default()
+        .npc
+        .waypoint_arrival_distance_sq
+        .sqrt();
+    let mut wrong = Vec::new();
+    for (name, vehicle_type, _) in crate::vehicle::INITIAL_TRAFFIC {
+        let points = &layout.route(name).points;
+        let half = crate::vehicle::npc_chassis(vehicle_type).0 / 2.0;
+        let n = points.len();
+        for k in 0..n {
+            let along = (points[k] - points[(k + n - 1) % n]).normalize();
+            // 在同一條路上迴轉（前後三個轉角都在同一段路的範圍內，中華路在路口掉頭）時被煞住，
+            // 車身中心會越過中央分隔島的開口，怎麼選車道都避不開
+            // （docs/known-issues.md「NPC 車離轉角 5 m 就換下一個目標」那一列）：這種壓進島的深度、
+            // 在島上走的距離放寬到 U_TURN_ISLAND_DEPTH、U_TURN_ISLAND_PATH
+            let u_turn = roads.iter().any(|rect| {
+                [points[(k + n - 1) % n], points[k], points[(k + 1) % n]]
+                    .iter()
+                    .all(|p| rect.contains(Vec2::new(p.x, p.z)))
+            });
+            for (step, crawl) in (0..=10).flat_map(|step| [(step, false), (step, true)]) {
+                // 0、0.5……5 m：最後一組停在範圍邊上，起步後才換目標
+                #[allow(clippy::cast_precision_loss)]
+                let back = arrival * step as f32 / 10.0;
+                let start = Transform::from_translation(points[k] - along * back + Vec3::Y * 0.5)
+                    .with_rotation(crate::core::math::look_rotation_y_flat(along));
+                let mut drive = TestDrive::new(
+                    start,
+                    VehiclePreset::for_type(vehicle_type),
+                    points.clone(),
+                    k,
+                );
+                let (mut deepest, mut corner) = (0.0_f32, Vec2::ZERO);
+                let mut island = IslandVisit::default();
+                let mut crawling = crawl;
+                for _ in 0..60 * 60 {
+                    let (pos, target) = drive.step();
+                    if target == (k + 2) % n {
+                        break;
+                    }
+                    if crawling {
+                        let heading = drive.world.get::<Transform>(drive.car).unwrap().forward();
+                        let to_target = (points[target] - pos).with_y(0.0).normalize();
+                        crawling = target != (k + 1) % n
+                            || heading.with_y(0.0).normalize().dot(to_target) < 0.999;
+                    }
+                    if crawling {
+                        let mut vehicle = drive.world.get_mut::<Vehicle>(drive.car).unwrap();
+                        vehicle.current_speed = vehicle.current_speed.min(CRAWL);
+                    }
+                    let transform = drive.world.get::<Transform>(drive.car).unwrap();
+                    let (distance, at) = traffic::body_outside_roads(&roads, transform, half);
+                    if distance > deepest {
+                        (deepest, corner) = (distance, at);
+                    }
+                    island.record(&islands, Vec2::new(pos.x, pos.z));
+                }
+                let (depth_allowed, path_allowed) = if crawl && u_turn {
+                    (U_TURN_ISLAND_DEPTH, U_TURN_ISLAND_PATH)
+                } else {
+                    (f32::NEG_INFINITY, f32::NEG_INFINITY)
+                };
+                let island_too_far = island.exceeds(depth_allowed, path_allowed);
+                if deepest > 0.0 || island_too_far {
+                    let mut what = Vec::new();
+                    if deepest > 0.0 {
+                        what.push(format!(
+                            "車身進街廓 {deepest:.2} m（車角 ({:.1}, {:.1})）",
+                            corner.x, corner.y
+                        ));
+                    }
+                    if let Some(d) = island.depth.filter(|_| island_too_far) {
+                        what.push(format!(
+                            "車身中心開上分隔島 {d:.2} m、在島上走了 {:.2} m",
+                            island.path
+                        ));
+                    }
+                    wrong.push(format!(
+                        "{name} 的{vehicle_type:?}停在第 {k} 個轉角前 {back} m{}：{}",
+                        if crawl { "、轉彎時被煞住" } else { "" },
+                        what.join("、")
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn npc_cars_start_well_apart() {
     // 每台車停在自己路線的第一個轉角：兩台走同一條路線、或兩條路線從同一個轉角出發，車會疊在一起
     let layout = crate::world::ximending_layout();
@@ -506,262 +633,6 @@ fn npc_vehicles_clamped_to_map_bounds() {
     assert_eq!(pos(ids[3]).z, b.min_z);
 }
 
-/// 整張西門町、不開視窗：建築、號誌、開場的 NPC 車都由遊戲的啟動系統生成，
-/// 每幀（1/60 秒）跑號誌、NPC 車的 AI（含 Rapier 的避障射線）和運動
-fn traffic_app() -> App {
-    use bevy::time::TimeUpdateStrategy;
-    use bevy_rapier3d::prelude::{NoUserData, RapierPhysicsPlugin};
-    use std::time::Duration;
-
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        AssetPlugin::default(),
-        bevy::scene::ScenePlugin,
-        TransformPlugin,
-        RapierPhysicsPlugin::<NoUserData>::default(),
-    ));
-    crate::world::install_map(&mut app);
-    app.init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>()
-        .init_asset::<Image>()
-        .init_resource::<crate::world::FacadeTextures>()
-        .init_resource::<WeatherState>()
-        .init_resource::<VehicleConfig>()
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
-            1.0 / 60.0,
-        )))
-        .add_systems(
-            Startup,
-            (
-                crate::world::setup_world,
-                crate::vehicle::setup_traffic_lights,
-                crate::vehicle::spawn_world_traffic_lights
-                    .after(crate::vehicle::setup_traffic_lights),
-                crate::vehicle::spawn_initial_traffic.after(crate::world::setup_world),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                crate::vehicle::traffic_light_cycle_system,
-                npc_vehicle_ai,
-                npc_vehicle_motion_system,
-            )
-                .chain(),
-        );
-    app.update();
-    app
-}
-
-/// 開場的每一台 NPC 車（順序同 `INITIAL_TRAFFIC`）
-fn traffic_cars(app: &mut App, layout: &MapLayout) -> Vec<(&'static str, Entity)> {
-    let world = app.world_mut();
-    let spawned: Vec<(Entity, Vec<Vec3>)> = world
-        .query::<(Entity, &NpcVehicle)>()
-        .iter(world)
-        .map(|(car, npc)| (car, npc.waypoints.to_vec()))
-        .collect();
-    assert_eq!(spawned.len(), crate::vehicle::INITIAL_TRAFFIC.len());
-    crate::vehicle::INITIAL_TRAFFIC
-        .iter()
-        .map(|(name, ..)| {
-            let points = &layout.route(name).points;
-            let (car, _) = spawned
-                .iter()
-                .find(|(_, waypoints)| waypoints == points)
-                .unwrap_or_else(|| panic!("{name} 沒有車"));
-            (*name, *car)
-        })
-        .collect()
-}
-
-#[test]
-fn npc_traffic_keeps_moving_and_stays_on_the_road_with_signals_and_other_cars() {
-    let mut app = traffic_app();
-    let layout = crate::world::ximending_layout();
-    let carriageway = carriageway(&layout);
-    let cars = traffic_cars(&mut app, &layout);
-    let position = |app: &App, car: Entity| app.world().get::<Transform>(car).unwrap().translation;
-    let mut last: Vec<Vec3> = cars.iter().map(|(_, car)| position(&app, *car)).collect();
-    let mut travelled = vec![0.0_f32; cars.len()];
-    let mut worst = vec![0.0_f32; cars.len()];
-    let mut still = vec![0_usize; cars.len()];
-    let mut longest_still = vec![0_usize; cars.len()];
-    let mut frames_at_a_red_light = 0;
-    // 三分鐘
-    for _ in 0..60 * 180 {
-        app.update();
-        for (i, (_, car)) in cars.iter().enumerate() {
-            let pos = position(&app, *car);
-            let step = pos.distance(last[i]);
-            travelled[i] += step;
-            last[i] = pos;
-            // 每秒不到 0.5 m 算停著
-            still[i] = if step * 60.0 < 0.5 { still[i] + 1 } else { 0 };
-            longest_still[i] = longest_still[i].max(still[i]);
-            let pos = Vec2::new(pos.x, pos.z);
-            let off = carriageway
-                .iter()
-                .map(|rect| pos.distance(pos.clamp(rect.min, rect.max)))
-                .fold(f32::INFINITY, f32::min);
-            worst[i] = worst[i].max(off);
-            if app.world().get::<NpcVehicle>(*car).unwrap().state == NpcState::WaitingAtLight {
-                frames_at_a_red_light += 1;
-            }
-        }
-    }
-    for (i, (name, _)) in cars.iter().enumerate() {
-        assert!(
-            travelled[i] > 450.0,
-            "{name} 的車三分鐘只走了 {} m",
-            travelled[i]
-        );
-        // 一次紅燈是 10 秒；停超過 40 秒就是卡住了
-        assert!(
-            longest_still[i] < 60 * 40,
-            "{name} 的車連續停了 {} 秒",
-            longest_still[i] / 60
-        );
-        // 車身中心沒有越過人行道、開到路的範圍外
-        assert!(
-            worst[i] < SIDEWALK_WIDTH,
-            "{name} 的車離開車行道最遠 {} m",
-            worst[i]
-        );
-    }
-    assert!(frames_at_a_red_light > 0, "沒有車等過紅燈");
-}
-
-/// 中華路那台從成都路口往北開（它的車道離號誌太遠，不會被紅燈攔下）；在它前面 100 m 橫一個 30 m 寬、
-/// 繞不過去的方塊，另外掛上 extra。跑半分鐘，回傳車身中心離方塊（朝南那一面）最近幾公尺
-fn closest_approach_to_a_block_across_the_road(top: f32, extra: impl Bundle) -> f32 {
-    let mut app = traffic_app();
-    let layout = crate::world::ximending_layout();
-    let route = &layout.route("中華路").points;
-    let car = traffic_cars(&mut app, &layout)
-        .into_iter()
-        .find(|(name, _)| *name == "中華路")
-        .unwrap()
-        .1;
-    let block = route[0] + Vec3::NEG_Z * 100.0;
-    app.world_mut().spawn((
-        Transform::from_translation(block + Vec3::Y * (top / 2.0)),
-        RigidBody::Fixed,
-        Collider::cuboid(15.0, top / 2.0, 0.5),
-        extra,
-    ));
-    let mut closest = f32::INFINITY;
-    for _ in 0..60 * 30 {
-        app.update();
-        let pos = app.world().get::<Transform>(car).unwrap().translation;
-        closest = closest.min(pos.z - (block.z + 0.5));
-    }
-    closest
-}
-
-#[test]
-fn npc_car_stops_short_of_vehicles_across_its_road() {
-    let closest = closest_approach_to_a_block_across_the_road(
-        2.0,
-        CollisionGroups::new(COLLISION_GROUP_VEHICLE, Group::ALL),
-    );
-    assert!(closest < 15.0, "車沒開到擋路的車前：最近 {closest} m");
-    // 車頭在車身中心前面 2 m
-    assert!(closest > 2.0, "車頭撞進擋路的車：車身中心最近 {closest} m");
-}
-
-#[test]
-fn npc_car_stops_short_of_a_police_car_across_its_road() {
-    // 警車有自己的碰撞設定：NPC 車的避障射線也要看得到它
-    let closest =
-        closest_approach_to_a_block_across_the_road(2.0, crate::core::POLICE_CAR_COLLISION_GROUPS);
-    assert!(closest < 15.0, "車沒開到警車前：最近 {closest} m");
-    assert!(closest > 2.0, "車頭撞進警車：車身中心最近 {closest} m");
-}
-
-#[test]
-fn npc_car_does_not_brake_for_walls_and_buildings() {
-    // 轉彎時避障射線會掃到路邊的牆，而 NPC 車的煞車狀態不會自己解除：靜態的東西和建築都不在射線的範圍裡。
-    // 同樣橫在路上的方塊，換成靜態群組、或換成建築（建築沒設群組，預設屬於所有群組），車照樣開過去
-    let closest = closest_approach_to_a_block_across_the_road(
-        2.0,
-        CollisionGroups::new(COLLISION_GROUP_STATIC, Group::ALL),
-    );
-    assert!(closest < 0.0, "車在靜態的東西前停住了：最近 {closest} m");
-    let closest = closest_approach_to_a_block_across_the_road(
-        2.0,
-        crate::world::Building {
-            name: String::new(),
-            building_type: crate::world::BuildingType::Shop,
-        },
-    );
-    assert!(closest < 0.0, "車在建築前停住了：最近 {closest} m");
-}
-
-#[test]
-fn a_parked_car_handed_to_physics_stays_at_the_same_height() {
-    use bevy_rapier3d::prelude::{LockedAxes, RigidBody, Velocity};
-    // 玩家上車時車子改成動態剛體。碰撞體的底本來就貼著地面，所以高度不變：不會彈起、也不會下沉
-    let mut app = traffic_app();
-    app.update();
-    let world = app.world_mut();
-    let parked: Vec<(Entity, VehicleType, f32)> = world
-        .query_filtered::<(Entity, &Vehicle, &Transform), Without<NpcVehicle>>()
-        .iter(world)
-        .map(|(entity, vehicle, transform)| (entity, vehicle.vehicle_type, transform.translation.y))
-        .collect();
-    assert!(parked.len() >= 2, "路邊只有 {} 台車", parked.len());
-    for (car, ..) in &parked {
-        world.entity_mut(*car).insert((
-            VehiclePhysicsMode::Dynamic,
-            RigidBody::Dynamic,
-            Velocity::zero(),
-            LockedAxes::ROTATION_LOCKED_X | LockedAxes::ROTATION_LOCKED_Z,
-        ));
-    }
-    for _ in 0..120 {
-        app.update();
-    }
-    for (car, kind, before) in parked {
-        let after = app.world().get::<Transform>(car).unwrap().translation.y;
-        assert!(
-            (after - before).abs() < 0.03,
-            "{kind:?} 停著時 {before}，交給物理兩秒後 {after}"
-        );
-    }
-}
-
-#[test]
-fn updating_the_visuals_keeps_them_at_their_rest_height() {
-    use bevy::ecs::system::RunSystemOnce;
-    // 外觀每幀重設位置時要回到停放的高度，不是車身中心
-    let mut world = World::new();
-    let car = world.spawn(VehiclePreset::car().into_components()).id();
-    let visual = world
-        .spawn((
-            VehicleVisualRoot { rest_y: -0.1 },
-            Transform::from_xyz(0.3, 0.7, 0.2),
-            ChildOf(car),
-        ))
-        .id();
-    world
-        .run_system_once(crate::vehicle::systems::update_vehicle_visuals)
-        .unwrap();
-    assert_eq!(
-        world.get::<Transform>(visual).unwrap().translation,
-        Vec3::new(0.0, -0.1, 0.0)
-    );
-}
-
-#[test]
-fn npc_car_stops_short_of_a_person_standing_in_its_road() {
-    // 站著的人，碰撞體頂端離地面 1.3 m 左右：避障射線的高度要以地面為基準、低於這個高度，
-    // 不能跟著車身中心的高度走
-    let closest = closest_approach_to_a_block_across_the_road(
-        1.4,
-        CollisionGroups::new(crate::core::COLLISION_GROUP_CHARACTER, Group::ALL),
-    );
-    assert!(closest < 15.0, "車沒開到人前面：最近 {closest} m");
-    assert!(closest > 2.0, "車頭撞到人：車身中心最近 {closest} m");
-}
+// 整張地圖一起跑的車流測試（號誌、Rapier、其他車）
+#[path = "npc_traffic_tests.rs"]
+mod traffic;

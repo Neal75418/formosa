@@ -339,6 +339,15 @@ fn spawn_tuning_parts(
     }
 }
 
+/// NPC 車的車身（底盤，也是碰撞體）長寬高，和輪子離車身中心的前後距離
+pub(crate) fn npc_chassis(vehicle_type: VehicleType) -> (Vec3, f32) {
+    match vehicle_type {
+        VehicleType::Car | VehicleType::Taxi => (Vec3::new(2.0, 0.6, 4.0), 1.2),
+        VehicleType::Bus => (Vec3::new(2.8, 1.2, 8.0), 2.5),
+        VehicleType::Scooter => (Vec3::new(0.6, 0.4, 1.8), 0.6),
+    }
+}
+
 /// 生成 NPC 車輛（使用共享材質）
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_npc_vehicle(
@@ -353,12 +362,7 @@ pub fn spawn_npc_vehicle(
     waypoints: std::sync::Arc<Vec<Vec3>>,
     start_index: usize,
 ) {
-    // 根據類型定義尺寸變數和組件
-    let (chassis_size, wheel_offset_z) = match vehicle_type {
-        VehicleType::Car | VehicleType::Taxi => (Vec3::new(2.0, 0.6, 4.0), 1.2),
-        VehicleType::Bus => (Vec3::new(2.8, 1.2, 8.0), 2.5),
-        VehicleType::Scooter => (Vec3::new(0.6, 0.4, 1.8), 0.6),
-    };
+    let (chassis_size, wheel_offset_z) = npc_chassis(vehicle_type);
     let preset = VehiclePreset::for_type(vehicle_type);
     let (half_height, rest_y) = rest_pose(vehicle_type);
 
@@ -463,7 +467,7 @@ pub fn spawn_initial_traffic(
     info!("🚗 生成 {} 台初始交通車輛", INITIAL_TRAFFIC.len());
 
     for (route, vehicle_type, color) in INITIAL_TRAFFIC {
-        // 路線的點由地圖資料推算（路口加減車道偏移），至少有兩個（讀檔時檢查）
+        // 路線的點由地圖資料推算（取兩條路各自那一線車道的中心），至少有兩個（讀檔時檢查）
         let path = Arc::new(layout.route(route).points.clone());
         let pos = path[0];
         let next_idx = 1;

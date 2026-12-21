@@ -5,9 +5,9 @@
 use bevy::prelude::*;
 
 use super::file::RoadKind;
-use super::geometry::{zebra_crossings, SIDEWALK_WIDTH};
+use super::geometry::zebra_crossings;
 use super::layout::MapLayout;
-use super::placement::{curb_points, CurbPoint};
+use super::placement::{curb_points, curb_points_by, CurbPoint};
 use crate::world::constants::{PAVING_LIFT, PUDDLE_THICKNESS, PUDDLE_TOP, ROAD_Y};
 
 /// 路燈：每側每隔這麼遠一盞（兩側錯開，沿街看是每半個間距一盞）
@@ -189,13 +189,25 @@ pub fn police_release_position(layout: &MapLayout) -> Vec3 {
     Vec3::new(p.x, 0.0, p.y)
 }
 
-/// 下雨時積水的位置：車行道積在路緣、徒步街積在鋪面上，高度貼著各自的路面
+/// 下雨時積水的位置：車行道積在最外面那塊車行道的路緣、徒步街積在鋪面上，高度貼著各自的路面
 pub fn puddle_positions(layout: &MapLayout) -> Vec<Vec3> {
-    let on_asphalt = curb_points(
+    let on_asphalt = curb_points_by(
         &layout.segments,
         |seg| seg.kind == RoadKind::Asphalt,
         PUDDLE_SPACING,
-        SIDEWALK_WIDTH + PUDDLE_FROM_CURB,
+        |i, side| {
+            let seg = &layout.segments[i];
+            // SAFETY: 只走車行段，讀檔檢查保證車行段的斷面有車行道
+            let (lo, hi) = layout.sections[i]
+                .carriageway_span()
+                .expect("車行段一定有車行道");
+            let from_facade = if side < 0.0 {
+                lo - (seg.at - seg.width / 2.0)
+            } else {
+                seg.at + seg.width / 2.0 - hi
+            };
+            from_facade + PUDDLE_FROM_CURB
+        },
     )
     .into_iter()
     .map(|point| Vec3::new(point.pos.x, ROAD_Y + PUDDLE_LIFT, point.pos.y));

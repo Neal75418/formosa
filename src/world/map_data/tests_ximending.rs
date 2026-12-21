@@ -55,6 +55,159 @@ fn ximending_loads_with_the_planned_street_grid() {
 }
 
 #[test]
+fn one_way_segments_follow_the_osm_tags() {
+    // 沿路座標變小：南北向往北、東西向往西
+    use OneWay::{Decreasing, Increasing};
+    let layout = ximending_layout();
+    let oneway: Vec<(&str, f32, Option<OneWay>)> = layout
+        .segments
+        .iter()
+        .map(|s| (s.street.as_str(), s.from, s.oneway))
+        .collect();
+    assert_eq!(
+        oneway,
+        [
+            ("康定路", -178.9, None),
+            ("昆明街", -178.9, Some(Decreasing)),
+            ("西寧南路", -178.9, None),
+            ("西寧南路", -139.9, Some(Increasing)),
+            ("漢中街", -178.9, Some(Increasing)),
+            ("漢中街", -139.9, None),
+            ("中華路", -178.9, None),
+            ("漢口街", -321.5, Some(Increasing)),
+            ("武昌街", -321.5, Some(Decreasing)),
+            ("武昌街", -281.95, None),
+            ("武昌街", 142.05, Some(Decreasing)),
+            ("峨嵋街", -321.5, Some(Increasing)),
+            ("峨嵋街", -59.6, None),
+            ("成都路", -321.5, Some(Decreasing)),
+            ("成都路", 35.6, None),
+        ]
+    );
+}
+
+#[test]
+fn carriageways_and_lanes_follow_the_planned_sections() {
+    // 只給人行道寬的路：(路, 起點, 人行道寬, 車道數, 方向)；車道數照車行道寬推
+    use OneWay::{Decreasing, Increasing};
+    let layout = ximending_layout();
+    let rows: Vec<(&str, f32, f32, u32, Flow)> = layout
+        .segments
+        .iter()
+        .zip(&layout.sections)
+        .filter(|(seg, section)| seg.kind == RoadKind::Asphalt && section.bands.len() == 3)
+        .map(|(seg, section)| {
+            let [sidewalk, carriageway, _] = section.bands[..] else {
+                unreachable!()
+            };
+            let BandKind::Carriageway { lanes, flow } = carriageway.kind else {
+                panic!("{} 的中間不是車行道", seg.street)
+            };
+            (
+                seg.street.as_str(),
+                seg.from,
+                sidewalk.hi - sidewalk.lo,
+                lanes,
+                flow,
+            )
+        })
+        .collect();
+    let one = Flow::OneWay;
+    let rows: Vec<(&str, f32, f32, u32, Flow)> = rows
+        .into_iter()
+        .map(|(name, from, w, lanes, flow)| (name, from, (w * 100.0).round() / 100.0, lanes, flow))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("康定路", -178.9, 1.75, 2, Flow::TwoWay),
+            ("昆明街", -178.9, 1.5, 3, one(Decreasing)),
+            ("西寧南路", -178.9, 2.5, 2, Flow::TwoWay),
+            ("西寧南路", -139.9, 2.5, 4, one(Increasing)),
+            ("漢中街", -178.9, 2.0, 2, one(Increasing)),
+            ("漢口街", -321.5, 2.0, 3, one(Increasing)),
+            ("武昌街", -321.5, 2.0, 3, one(Decreasing)),
+            ("武昌街", 142.05, 2.0, 3, one(Decreasing)),
+            ("峨嵋街", -321.5, 2.0, 3, one(Increasing)),
+            ("成都路", -321.5, 3.0, 3, one(Decreasing)),
+            ("成都路", 35.6, 3.0, 1, Flow::TwoWay),
+        ]
+    );
+}
+
+#[test]
+fn zhonghua_road_has_side_roads_islands_and_a_central_median() {
+    // 由西到東：人行道 17.25、側車道 6.5（2 線往南）、分隔島 3.5、主車道 9.75（3 線往南）、中央分隔島 4.5、
+    // 主車道（3 線往北）、分隔島、側車道（2 線往北）、人行道；西側立面在 x 63.55
+    use OneWay::{Decreasing, Increasing};
+    let layout = ximending_layout();
+    let i = layout
+        .segments
+        .iter()
+        .position(|s| s.street == "中華路")
+        .unwrap();
+    let carriageway = |lanes, dir| BandKind::Carriageway {
+        lanes,
+        flow: Flow::OneWay(dir),
+    };
+    let expected = [
+        (63.55, 80.8, BandKind::Sidewalk),
+        (80.8, 87.3, carriageway(2, Increasing)),
+        (87.3, 90.8, BandKind::Island),
+        (90.8, 100.55, carriageway(3, Increasing)),
+        (100.55, 105.05, BandKind::Island),
+        (105.05, 114.8, carriageway(3, Decreasing)),
+        (114.8, 118.3, BandKind::Island),
+        (118.3, 124.8, carriageway(2, Decreasing)),
+        (124.8, 142.05, BandKind::Sidewalk),
+    ];
+    let bands = &layout.sections[i].bands;
+    assert_eq!(bands.len(), expected.len());
+    for (band, (lo, hi, kind)) in bands.iter().zip(expected) {
+        assert!(
+            close(band.lo, lo) && close(band.hi, hi) && band.kind == kind,
+            "{band:?}"
+        );
+    }
+}
+
+#[test]
+fn every_route_corner_sits_on_a_lane_centre_of_both_streets() {
+    // 轉角落在兩條路各自某一線車道的中心（看轉角附近的路段，不經過解析路線的程式）。
+    // 停在交叉路立面線上的路段也算：沿路方向放寬 40 m，比最寬的中華路的半寬多一點
+    let reach = 40.0;
+    let layout = ximending_layout();
+    let on_lane_centre = |axis: RoadAxis, along: f32, across: f32| {
+        layout
+            .segments
+            .iter()
+            .zip(&layout.sections)
+            .filter(|(seg, _)| {
+                seg.axis == axis
+                    && seg.kind == RoadKind::Asphalt
+                    && seg.from - reach <= along
+                    && along <= seg.to + reach
+            })
+            .flat_map(|(_, section)| section.lanes())
+            .any(|lane| close(lane.center(), across))
+    };
+    for route in &layout.routes {
+        for (k, p) in route.points.iter().enumerate() {
+            assert!(
+                on_lane_centre(RoadAxis::NorthSouth, p.z, p.x),
+                "{} 轉角 #{k} {p} 的 x 不在南北向那條路的車道中心",
+                route.name
+            );
+            assert!(
+                on_lane_centre(RoadAxis::EastWest, p.x, p.z),
+                "{} 轉角 #{k} {p} 的 z 不在東西向那條路的車道中心",
+                route.name
+            );
+        }
+    }
+}
+
+#[test]
 fn road_segments_end_exactly_on_the_curb_of_the_street_they_meet() {
     // 武昌街徒步段：康定路東緣（−289.7 + 7.75）到中華路西緣（102.8 − 39.25）；
     // 東段從中華路東緣起。端點和路緣差 0.05 m 的話，遊戲會判成兩條路沒接上
@@ -173,14 +326,18 @@ fn landmarks_face_their_streets() {
 
 #[test]
 fn the_east_loop_follows_the_one_way_streets() {
-    // 漢口街往東 → 中華路往南 → 成都路往西 → 昆明街往北
+    // 漢口街往東 → 中華路往南 → 成都路往西 → 昆明街往北。昆明街、漢口街走從路緣數來第二線，
+    // 中華路、成都路走最外面那一線：
+    // 昆明街車行道 −151.95+1.5～−139.45−1.5 分 3 線，東側第二線 −145.7；
+    // 漢口街車行道 −152.9～−141.9 分 3 線，南側第二線 −147.4；中華路西側車道 80.8～87.3 分 2 線，第一線 82.425；
+    // 成都路在中華路口是東段（雙向每個方向一線，北半邊 64.85～69.6）、在昆明街口是西段（單行 3 線，64.85～74.35）
     let layout = ximending_layout();
     let points = &layout.route("東環").points;
     let expected = [
-        Vec3::new(-144.575, 0.0, -145.65),
-        Vec3::new(85.175, 0.0, -145.65),
-        Vec3::new(85.175, 0.0, 67.725),
-        Vec3::new(-144.575, 0.0, 67.725),
+        Vec3::new(-145.7, 0.0, -147.4),
+        Vec3::new(82.425, 0.0, -147.4),
+        Vec3::new(82.425, 0.0, 67.225),
+        Vec3::new(-145.7, 0.0, 66.433_33),
     ];
     assert_eq!(points.len(), 4);
     for (point, want) in points.iter().zip(expected) {
@@ -200,10 +357,12 @@ fn npc_routes_stay_on_carriageways_and_turn_only_at_corners() {
                 "{} 的第 {i} 點 {point} 不在車行道上",
                 route.name
             );
-            // 相鄰兩點只差一個軸：每一段都沿著一條路直走
+            // 每一段都沿著一條路直走：橫向只能差 1 m 以內。同一條路的車道數在路段接頭改變時
+            // （成都路在 x 35.6 由雙向一線變成單行三線），最外面那一線的位置會差一點
             let next = route.points[(i + 1) % n];
+            let (dx, dz) = ((point.x - next.x).abs(), (point.z - next.z).abs());
             assert!(
-                close(point.x, next.x) != close(point.z, next.z),
+                dx.min(dz) < 1.0 && dx.max(dz) > 10.0,
                 "{} 的第 {i} 段 {point} → {next} 不是沿著一條路直走",
                 route.name
             );
@@ -411,6 +570,7 @@ fn parked_vehicles_wait_on_the_pedestrian_streets_by_the_spawn() {
 #[test]
 fn puddles_lie_on_the_road_surface_they_are_on() {
     let layout = ximending_layout();
+    let surfaces = layout.road_surfaces();
     let puddles = puddle_positions(&layout);
     assert!(puddles.len() > 50, "{} 灘", puddles.len());
     for pos in puddles {
@@ -427,8 +587,8 @@ fn puddles_lie_on_the_road_surface_they_are_on() {
             ),
             "{pos}"
         );
-        // 車行道的積水在車道上，不在兩側的人行道上；積水隨機放大、偏移後會伸到人行道底下，
-        // 頂面要比人行道低才會被蓋住，也要比斑馬線高才蓋得過它
+        // 車行道的積水在車道上，不在人行道、分隔島上；積水隨機放大、偏移後會伸到人行道、分隔島底下，
+        // 頂面要比它們低才會被蓋住，也要比斑馬線高才蓋得過它
         if here[0].kind == RoadKind::Asphalt {
             let top = pos.y + crate::world::PUDDLE_THICKNESS / 2.0;
             assert!(
@@ -436,14 +596,12 @@ fn puddles_lie_on_the_road_surface_they_are_on() {
                     && top > ROAD_Y + crate::world::ZEBRA_TOP,
                 "{pos} 的積水頂面在 {top}"
             );
-            let across = match here[0].axis {
-                RoadAxis::NorthSouth => pos.x,
-                RoadAxis::EastWest => pos.z,
-            };
-            assert!(
-                (across - here[0].at).abs() < here[0].width / 2.0 - SIDEWALK_WIDTH,
-                "{pos} 在人行道上"
-            );
+            let kinds: Vec<SurfaceKind> = surfaces
+                .iter()
+                .filter(|s| s.rect.contains(Vec2::new(pos.x, pos.z)))
+                .map(|s| s.kind)
+                .collect();
+            assert_eq!(kinds, [SurfaceKind::Carriageway], "{pos}");
         }
     }
 }

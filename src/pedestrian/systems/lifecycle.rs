@@ -72,7 +72,7 @@ pub(super) fn fall_step(
 /// 行人路徑：每段路的兩側各一條（往返），由路網推算
 pub(crate) fn pedestrian_paths(layout: &MapLayout) -> PedestrianPaths {
     PedestrianPaths {
-        sidewalk_paths: sidewalk_lines(&layout.segments, WAYPOINT_SPACING)
+        sidewalk_paths: sidewalk_lines(&layout.segments, &layout.sections, WAYPOINT_SPACING)
             .into_iter()
             .map(|line| {
                 let waypoints = line

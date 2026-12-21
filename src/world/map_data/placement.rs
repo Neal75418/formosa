@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use super::file::{RoadAxis, RoadKind, RoadSegmentSpec};
-use super::geometry::{segment_reaches, segment_rect, SIDEWALK_WIDTH};
+use super::geometry::{segment_reaches, segment_rect};
 use super::layout::PlacedBuilding;
+use super::section::Section;
 
 /// 建築離路不超過這個距離的那一面算臨街
 const STREET_FRONT_DISTANCE: f32 = 2.0;
@@ -174,10 +175,21 @@ pub fn curb_points(
     spacing: f32,
     inset: f32,
 ) -> Vec<CurbPoint> {
+    curb_points_by(segments, pick, spacing, |_, _| inset)
+}
+
+/// 同 [`curb_points`]，離立面的距離每段路、每一側各自給：`inset(路段的索引, 哪一側)`，
+/// 哪一側是 −1（西或北）或 +1（東或南）
+pub fn curb_points_by(
+    segments: &[RoadSegmentSpec],
+    pick: impl Fn(&RoadSegmentSpec) -> bool,
+    spacing: f32,
+    inset: impl Fn(usize, f32) -> f32,
+) -> Vec<CurbPoint> {
     let mut points = Vec::new();
-    for seg in segments.iter().filter(|seg| pick(seg)) {
+    for (i, seg) in segments.iter().enumerate().filter(|(_, seg)| pick(seg)) {
         for (side, phase) in [(-1.0_f32, 0.25_f32), (1.0, 0.75)] {
-            let lateral = seg.at + side * (seg.width / 2.0 - inset);
+            let lateral = seg.at + side * (seg.width / 2.0 - inset(i, side));
             let mut along = seg.from + spacing * phase;
             while along < seg.to {
                 let (pos, inward) = match seg.axis {
@@ -241,20 +253,25 @@ pub struct SidewalkLine {
     pub points: Vec<Vec2>,
 }
 
-/// 每段路兩側各一條行人路線：車行道走人行道的中線，徒步街走離立面四分之一路寬的地方；
-/// 從路段一端到另一端等距取點，間距最接近 spacing
+/// 每段路兩側各一條行人路線：車行道走兩側人行道的中線（`sections` 是每段路的斷面，順序同 `segments`），
+/// 徒步街走離立面四分之一路寬的地方；從路段一端到另一端等距取點，間距最接近 spacing
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn sidewalk_lines(segments: &[RoadSegmentSpec], spacing: f32) -> Vec<SidewalkLine> {
+pub fn sidewalk_lines(
+    segments: &[RoadSegmentSpec],
+    sections: &[Section],
+    spacing: f32,
+) -> Vec<SidewalkLine> {
     let mut lines = Vec::new();
-    for (i, seg) in segments.iter().enumerate() {
-        let offset = match seg.kind {
-            RoadKind::Asphalt => seg.width / 2.0 - SIDEWALK_WIDTH / 2.0,
-            RoadKind::Pedestrian => seg.width / 4.0,
+    for (i, (seg, section)) in segments.iter().zip(sections).enumerate() {
+        let laterals = match (seg.kind, section.bands.first(), section.bands.last()) {
+            (RoadKind::Asphalt, Some(lo), Some(hi)) => {
+                [f32::midpoint(lo.lo, lo.hi), f32::midpoint(hi.lo, hi.hi)]
+            }
+            _ => [seg.at - seg.width / 4.0, seg.at + seg.width / 4.0],
         };
         let length = seg.to - seg.from;
         let steps = (length / spacing).round().max(1.0) as usize;
-        for side in [-1.0_f32, 1.0] {
-            let lateral = seg.at + side * offset;
+        for (side, lateral) in [-1.0_f32, 1.0].into_iter().zip(laterals) {
             #[allow(clippy::cast_precision_loss)]
             let points = (0..=steps)
                 .map(|k| {

@@ -10,7 +10,6 @@ use super::components::{FullMapContainer, MinimapContainer};
 use crate::ai::CoverPoint;
 use crate::environment::DestructibleId;
 use crate::pedestrian::{PathfindingGrid, PedestrianPaths, PointsOfInterest};
-use crate::vehicle::{NpcVehicle, TrafficLight, Vehicle, INITIAL_TRAFFIC};
 use crate::world::{
     lamppost_points, rects_overlap, segment_rect, Building, MapLayout, StreetFurniture, StreetLight,
 };
@@ -26,7 +25,7 @@ fn spawn_map_huds(mut commands: Commands, layout: Res<MapLayout>) {
 }
 
 /// 不開視窗的 App：照遊戲的順序跑地圖相關的啟動系統一次
-fn built_world() -> App {
+pub(super) fn built_world() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin));
     crate::world::install_map(&mut app);
@@ -52,11 +51,11 @@ fn built_world() -> App {
     app
 }
 
-fn layout_of(app: &App) -> MapLayout {
+pub(super) fn layout_of(app: &App) -> MapLayout {
     app.world().resource::<MapLayout>().clone()
 }
 
-fn xz(v: Vec3) -> Vec2 {
+pub(super) fn xz(v: Vec3) -> Vec2 {
     Vec2::new(v.x, v.z)
 }
 
@@ -88,7 +87,7 @@ fn building_containing(buildings: &[(String, Rect)], point: Vec2) -> Option<&str
         .map(|(name, _)| name.as_str())
 }
 
-fn on_a_road(layout: &MapLayout, point: Vec2) -> bool {
+pub(super) fn on_a_road(layout: &MapLayout, point: Vec2) -> bool {
     layout
         .segments
         .iter()
@@ -96,7 +95,7 @@ fn on_a_road(layout: &MapLayout, point: Vec2) -> bool {
 }
 
 /// 帶著元件 T 的實體的世界位置
-fn positions_of<T: Component>(app: &mut App) -> Vec<Vec3> {
+pub(super) fn positions_of<T: Component>(app: &mut App) -> Vec<Vec3> {
     let world = app.world_mut();
     world
         .query_filtered::<&GlobalTransform, With<T>>()
@@ -309,69 +308,6 @@ fn one_street_light_per_lamppost_point() {
     assert_eq!(
         positions_of::<StreetLight>(&mut app).len(),
         lamppost_points(&layout).len()
-    );
-}
-
-#[test]
-fn vehicles_start_on_a_road() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let vehicles = positions_of::<Vehicle>(&mut app);
-    // 出生點旁的機車、汽車，加上每條 NPC 路線一台
-    assert_eq!(vehicles.len(), 2 + layout.routes.len());
-    for pos in vehicles {
-        assert!(on_a_road(&layout, xz(pos)), "{pos} 不在路面上");
-    }
-}
-
-#[test]
-fn every_npc_car_waits_on_the_first_corner_of_its_route_facing_the_next() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let world = app.world_mut();
-    // (位置, 車頭方向, 車種, 路線的點, 正要去第幾個點)
-    let cars: Vec<_> = world
-        .query::<(&Transform, &Vehicle, &NpcVehicle)>()
-        .iter(world)
-        .map(|(transform, vehicle, npc)| {
-            (
-                transform.translation,
-                transform.forward().as_vec3(),
-                vehicle.vehicle_type,
-                npc.waypoints.to_vec(),
-                npc.current_wp_index,
-            )
-        })
-        .collect();
-    assert_eq!(cars.len(), INITIAL_TRAFFIC.len());
-    for (name, vehicle_type, _) in INITIAL_TRAFFIC {
-        let points = &layout.route(name).points;
-        let (pos, forward, spawned_type, _, target) = cars
-            .iter()
-            .find(|(.., waypoints, _)| waypoints == points)
-            .unwrap_or_else(|| panic!("{name} 沒有車"));
-        assert_eq!(*spawned_type, vehicle_type, "{name} 的車種");
-        assert!(
-            xz(*pos).distance(xz(points[0])) < 0.01,
-            "{name} 的車在 {pos}，不在第一個轉角 {}",
-            points[0]
-        );
-        assert_eq!(*target, 1, "{name} 的車要先開往第二個轉角");
-        let to_next = (points[1] - points[0]).normalize();
-        assert!(
-            forward.dot(to_next) > 0.999,
-            "{name} 的車頭朝 {forward}，第二個轉角在 {to_next} 的方向"
-        );
-    }
-}
-
-#[test]
-fn four_traffic_lights_per_signal_junction() {
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    assert_eq!(
-        positions_of::<TrafficLight>(&mut app).len(),
-        layout.signals.len() * 4
     );
 }
 
@@ -636,74 +572,6 @@ fn ground_and_road_surfaces_lie_where_things_stand() {
     );
 }
 
-/// root 與它底下所有 mesh 的頂點裡，世界座標最低的高度
-fn lowest_visible_point(world: &World, root: Entity) -> f32 {
-    let meshes = world.resource::<Assets<Mesh>>();
-    let mut lowest = f32::INFINITY;
-    let mut stack = vec![root];
-    while let Some(entity) = stack.pop() {
-        if let Some(children) = world.get::<Children>(entity) {
-            stack.extend(children.iter());
-        }
-        let (Some(mesh), Some(global)) = (
-            world.get::<Mesh3d>(entity),
-            world.get::<GlobalTransform>(entity),
-        ) else {
-            continue;
-        };
-        let Some(positions) = meshes
-            .get(&mesh.0)
-            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
-            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
-        else {
-            continue;
-        };
-        for p in positions {
-            lowest = lowest.min(global.transform_point(Vec3::from(*p)).y);
-        }
-    }
-    lowest
-}
-
-#[test]
-fn vehicles_sit_on_the_ground_wheels_and_collider() {
-    // 每台車看得到的最低點（輪底）要貼著物理地面的頂面，不陷進去也不浮著（±3 cm）。
-    // 碰撞體的底也要在同一個高度：玩家上車後車子改由物理接手，會落在碰撞體的底上
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let top = layout.ground_center.y + layout.ground_collider_half_extents.y;
-    let world = app.world_mut();
-    let vehicles: Vec<(Entity, String, f32)> = world
-        .query::<(Entity, &Vehicle, &GlobalTransform, &Collider)>()
-        .iter(world)
-        .map(|(entity, vehicle, global, collider)| {
-            let half = collider.as_cuboid().expect("要是方塊").half_extents();
-            (
-                entity,
-                format!("{:?}", vehicle.vehicle_type),
-                global.translation().y - half.y,
-            )
-        })
-        .collect();
-    assert!(
-        vehicles.len() > INITIAL_TRAFFIC.len(),
-        "{} 台",
-        vehicles.len()
-    );
-    let mut wrong: Vec<String> = Vec::new();
-    for (entity, kind, collider_bottom) in vehicles {
-        let lowest = lowest_visible_point(world, entity);
-        if (collider_bottom - top).abs() > 0.03 || (lowest - top).abs() > 0.03 {
-            let line = format!("{kind}：最低點 {lowest:.2}、碰撞體底 {collider_bottom:.2}");
-            if !wrong.contains(&line) {
-                wrong.push(line);
-            }
-        }
-    }
-    wrong.sort();
-    assert_eq!(wrong, Vec::<String>::new(), "物理地面的頂面在 {top}");
-}
-
 #[test]
 fn road_layers_stack_in_a_fixed_order() {
     use crate::world::{MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT, ZEBRA_TOP};
@@ -713,8 +581,10 @@ fn road_layers_stack_in_a_fixed_order() {
     let world = app.world_mut();
     let mut meshes_query = world.query::<(&Mesh3d, &GlobalTransform)>();
     let meshes = world.resource::<Assets<Mesh>>();
-    // 大片水平平面出現過的高度、薄薄一片的標線頂面（都取到 0.1 mm）
+    // 大片水平平面出現過的高度、窄條（路緣石、分隔島的綠帶這種有一邊不到 2 m 的水平面）出現過的高度、
+    // 薄薄一片的標線頂面（都取到 0.1 mm）
     let mut planes: Vec<i32> = Vec::new();
+    let mut strips: Vec<i32> = Vec::new();
     let (mut lowest_marking, mut highest_marking) = (f32::INFINITY, f32::NEG_INFINITY);
     for (mesh, transform) in meshes_query.iter(world) {
         let Some(positions) = meshes
@@ -731,11 +601,15 @@ fn road_layers_stack_in_a_fixed_order() {
         }
         let size = max - min;
         let y = transform.translation().y;
+        #[allow(clippy::cast_possible_truncation)]
+        let tenth_mm = (y * 10_000.0).round() as i32;
         if size.y.abs() < 1e-4 && size.x >= 2.0 && size.z >= 2.0 {
-            #[allow(clippy::cast_possible_truncation)]
-            let tenth_mm = (y * 10_000.0).round() as i32;
             if !planes.contains(&tenth_mm) {
                 planes.push(tenth_mm);
+            }
+        } else if size.y.abs() < 1e-4 && size.x > 0.0 && size.z > 0.0 {
+            if !strips.contains(&tenth_mm) {
+                strips.push(tenth_mm);
             }
         } else if (size.y - MARKING_THICKNESS).abs() < 1e-4 && size.x.max(size.z) >= 2.0 {
             lowest_marking = lowest_marking.min(y - size.y / 2.0);
@@ -760,6 +634,9 @@ fn road_layers_stack_in_a_fixed_order() {
         expected.windows(2).all(|pair| pair[0] < pair[1]),
         "{expected:?}"
     );
+    // 窄條只出現在人行道那一層：路緣石、分隔島和人行道同高，蓋過斑馬線與積水
+    strips.sort_unstable();
+    assert_eq!(strips, [expected[2]], "窄條的高度（0.1 mm）");
     // 標線都在柏油上面、人行道下面；斑馬線蓋在車道標線上面
     assert!(
         lowest_marking > ROAD_Y + 0.002,
@@ -770,6 +647,82 @@ fn road_layers_stack_in_a_fixed_order() {
         "最高的標線頂在 {highest_marking}"
     );
     assert!((highest_marking - (ROAD_Y + ZEBRA_TOP)).abs() < 1e-4);
+}
+
+#[test]
+fn every_road_surface_and_marking_is_built_where_the_layout_puts_it() {
+    use crate::world::{
+        SurfaceKind, LANE_LINE_TOP, MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT,
+    };
+    use std::collections::HashMap;
+    // 拼出來的每塊路面、每條標線都要生成一片 mesh：水平範圍一樣（取到 mm），頂面在它那一種的高度
+    // （取到 0.1 mm）：柏油、人行道與路緣石與分隔島、鋪面；標線頂面在柏油上 LANE_LINE_TOP
+    #[allow(clippy::cast_possible_truncation)]
+    let key = |rect: Rect, top: f32| {
+        let mm = |v: f32| (f64::from(v) * 1000.0).round() as i64;
+        let tenth_mm = (f64::from(top) * 10_000.0).round() as i64;
+        (
+            mm(rect.min.x),
+            mm(rect.min.y),
+            mm(rect.max.x),
+            mm(rect.max.y),
+            tenth_mm,
+        )
+    };
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let mut expected: HashMap<_, usize> = HashMap::new();
+    for surface in layout.road_surfaces() {
+        let lift = match surface.kind {
+            SurfaceKind::Carriageway => 0.0,
+            SurfaceKind::Sidewalk | SurfaceKind::Curb | SurfaceKind::Island => SIDEWALK_LIFT,
+            SurfaceKind::Paving => PAVING_LIFT,
+        };
+        *expected
+            .entry(key(surface.rect, ROAD_Y + lift))
+            .or_default() += 1;
+    }
+    for marking in layout.lane_markings() {
+        *expected
+            .entry(key(marking.rect, ROAD_Y + LANE_LINE_TOP))
+            .or_default() += 1;
+    }
+    let world = app.world_mut();
+    let mut meshes_query = world.query::<(&Mesh3d, &GlobalTransform)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut built: HashMap<_, usize> = HashMap::new();
+    for (mesh, transform) in meshes_query.iter(world) {
+        let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        else {
+            continue;
+        };
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in positions {
+            min = min.min(Vec3::from(*p));
+            max = max.max(Vec3::from(*p));
+        }
+        // 路面是平面、標線是 MARKING_THICKNESS 厚的薄片，都沒有旋轉
+        if (max.y - min.y) > MARKING_THICKNESS + 1e-4 {
+            continue;
+        }
+        let at = transform.translation();
+        let rect = Rect::new(at.x + min.x, at.z + min.z, at.x + max.x, at.z + max.z);
+        *built.entry(key(rect, at.y + max.y)).or_default() += 1;
+    }
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|(k, n)| built.get(*k).copied().unwrap_or(0) < **n)
+        .map(|(k, n)| format!("{k:?} 要 {n} 片"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "沒生成在該在的位置、高度（{} 種）：{:#?}",
+        missing.len(),
+        &missing[..missing.len().min(10)]
+    );
 }
 
 #[test]

@@ -8,13 +8,23 @@ use super::vehicle_physics::{
 use super::*;
 use crate::core::math::rapier_real_to_f32;
 use crate::core::{WeatherState, COLLISION_GROUP_CHARACTER, COLLISION_GROUP_VEHICLE};
-use crate::world::{Building, MapBounds};
+use crate::world::{Building, MapBounds, RoadsideFixture};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{Real as RapierReal, *};
 
 // ============================================================================
 // NPC 車輛 AI 駕駛系統
 // ============================================================================
+
+/// 避障射線的碰撞群組：以車的身分，只找車和角色群組的成員
+pub const OBSTACLE_RAY_GROUPS: CollisionGroups = CollisionGroups::new(
+    COLLISION_GROUP_VEHICLE,
+    COLLISION_GROUP_VEHICLE.union(COLLISION_GROUP_CHARACTER),
+);
+
+/// 避障射線另外排除的東西：建築與路邊固定物沒設碰撞群組（預設屬於所有群組），群組擋不掉。
+/// 不改它們的群組，是因為屍體與布娃娃只和角色、布娃娃群組碰撞，靠它們屬於所有群組才擋得住
+pub type IgnoredByObstacleRays = Or<(With<Building>, With<RoadsideFixture>)>;
 
 #[derive(Clone, Copy)]
 enum ObstacleHitKind {
@@ -32,7 +42,7 @@ struct ObstacleHit {
 fn check_obstacle(
     vehicle_transform: &Transform,
     vehicle_entity: Entity,
-    buildings: &Query<(), With<Building>>,
+    ignored: &Query<(), IgnoredByObstacleRays>,
     rapier_context: &ReadRapierContext,
     config: &NpcDrivingConfig,
 ) -> Option<ObstacleHit> {
@@ -47,17 +57,14 @@ fn check_obstacle(
     ) + vehicle_forward * config.ray_forward_offset;
 
     // 射線只偵測車和人，不看靜態的東西和建築：車照路線開，轉彎時射線會掃到路邊的牆，
-    // 而煞車狀態不會自己解除，一煞就永遠停在那裡。建築沒設碰撞群組（預設屬於所有群組），要另外排除
+    // 而煞車狀態不會自己解除，一煞就永遠停在那裡
     let max_toi = config.obstacle_max_distance;
     let solid = true;
-    let not_a_building = |entity: Entity| !buildings.contains(entity);
+    let not_ignored = |entity: Entity| !ignored.contains(entity);
     let groups = QueryFilter::new()
-        .groups(CollisionGroups::new(
-            COLLISION_GROUP_VEHICLE,
-            COLLISION_GROUP_VEHICLE | COLLISION_GROUP_CHARACTER,
-        ))
+        .groups(OBSTACLE_RAY_GROUPS)
         .exclude_collider(vehicle_entity)
-        .predicate(&not_a_building);
+        .predicate(&not_ignored);
 
     if let Some((_entity, toi)) = rapier.cast_ray(
         ray_origin,
@@ -108,13 +115,12 @@ fn update_npc_state_from_obstacle(
     vehicle: &Vehicle,
     input: &mut VehicleInput,
     vehicle_entity: Entity,
-    buildings: &Query<(), With<Building>>,
+    ignored: &Query<(), IgnoredByObstacleRays>,
     rapier_context: &ReadRapierContext,
     dt: f32,
     config: &NpcDrivingConfig,
 ) {
-    if let Some(hit) = check_obstacle(transform, vehicle_entity, buildings, rapier_context, config)
-    {
+    if let Some(hit) = check_obstacle(transform, vehicle_entity, ignored, rapier_context, config) {
         npc.stuck_timer += dt; // 只在有障礙物時累加
         let (new_state, reset_timer) =
             determine_npc_reaction(hit, vehicle.current_speed, npc.stuck_timer, config);
@@ -308,7 +314,7 @@ pub fn npc_vehicle_ai(
         &mut NpcVehicle,
     )>,
     traffic_light_query: Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
-    buildings: Query<(), With<Building>>,
+    ignored: Query<(), IgnoredByObstacleRays>,
     config: Res<VehicleConfig>,
 ) {
     let dt = time.delta_secs();
@@ -327,7 +333,7 @@ pub fn npc_vehicle_ai(
                 &vehicle,
                 &mut input,
                 entity,
-                &buildings,
+                &ignored,
                 &rapier_context,
                 dt,
                 &config.npc,

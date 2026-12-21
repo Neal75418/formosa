@@ -1,4 +1,4 @@
-//! 地圖資料：讀檔、檢查規則、路口與路線的解析（用一張小的測試地圖）
+//! 地圖資料：讀檔、檢查規則、路口的解析（用一張小的測試地圖；NPC 車路線在 `tests_routes`）
 
 use bevy::prelude::*;
 
@@ -37,12 +37,18 @@ pub(super) const TEST_OSM: &str = r#"(
 /// 測試地圖的自創內容
 pub(super) const TEST_OWN: &str = r#"(
     spawn: (0.0, 0.0),
+    sections: [
+        (street: "西路", sidewalk: Some(2.0)),
+        (street: "東路", sidewalk: Some(4.0)),
+        (street: "北街", sidewalk: Some(2.0)),
+        (street: "南街", sidewalk: Some(4.0)),
+    ],
     npc_routes: [
         (name: "環", corners: [
-            (ns: "西路", ns_lane: 1.0, ew: "北街", ew_lane: 1.0),
-            (ns: "東路", ns_lane: -1.0, ew: "北街", ew_lane: 1.0),
-            (ns: "東路", ns_lane: -1.0, ew: "南街", ew_lane: -1.0),
-            (ns: "西路", ns_lane: 1.0, ew: "南街", ew_lane: -1.0),
+            (ns: "西路", ns_lane: 1, ew: "北街", ew_lane: 1),
+            (ns: "東路", ns_lane: -1, ew: "北街", ew_lane: 1),
+            (ns: "東路", ns_lane: -1, ew: "南街", ew_lane: -1),
+            (ns: "西路", ns_lane: 1, ew: "南街", ew_lane: -1),
         ]),
     ],
     landmarks: [
@@ -91,7 +97,7 @@ pub(super) fn assert_osm_error(change: impl FnOnce(&mut OsmFile), needle: &str) 
 }
 
 /// 改了自創內容那一份之後要有含 needle 的錯誤
-fn assert_own_error(change: impl FnOnce(&mut MapFile), needle: &str) {
+pub(super) fn assert_own_error(change: impl FnOnce(&mut MapFile), needle: &str) {
     let mut own = test_own();
     change(&mut own);
     assert_error(&test_osm(), &own, needle);
@@ -287,11 +293,24 @@ fn same_street_is_compared_with_its_first_segment() {
 }
 
 #[test]
-fn rejects_asphalt_narrower_than_both_sidewalks() {
-    // 柏油路扣掉兩側各 4 m 人行道後車道寬會變負的
+fn segments_are_two_way_unless_marked_one_way() {
+    // 單行欄位可以不寫（雙向）；寫了是往沿路座標變大或變小的方向
+    let layout = test_layout();
+    assert!(layout.segments.iter().all(|s| s.oneway.is_none()));
+    let osm = TEST_OSM.replacen(
+        "to: 100.0, kind: Asphalt),",
+        "to: 100.0, kind: Asphalt, oneway: Some(Decreasing)),",
+        1,
+    );
+    let layout = load_map(&osm, TEST_OWN).expect("單行的西路要讀得進來");
+    assert_eq!(layout.segments[0].oneway, Some(OneWay::Decreasing));
+}
+
+#[test]
+fn rejects_one_way_pedestrian_segment() {
     assert_osm_error(
-        |osm| osm.roads[2].width = 6.0,
-        "路段 #2（北街）：柏油路寬 6 要大於兩側人行道 8",
+        |osm| osm.roads[4].oneway = Some(OneWay::Increasing),
+        "路段 #4（中街）：徒步街不能標單行",
     );
 }
 
@@ -507,94 +526,6 @@ fn zebra_crossings_skip_sides_without_a_road() {
     let crossings = zebra_crossings(&j, 0.06);
     assert_eq!(crossings.len(), 3);
     assert!(crossings.iter().all(|(c, _, _)| c.z < 6.0), "{crossings:?}");
-}
-
-// ============================================================================
-// NPC 車路線
-// ============================================================================
-
-#[test]
-fn lane_offset_is_quarter_of_driving_width() {
-    assert_eq!(lane_offset(16.0), 2.0);
-    assert_eq!(lane_offset(12.0), 1.0);
-    assert_eq!(lane_offset(40.0), 8.0);
-    assert_eq!(lane_offset(6.0), 0.0); // 比兩側人行道還窄
-}
-
-#[test]
-fn routes_resolve_lane_points() {
-    // 車道偏移：西路、北街 1，東路 3，南街 2；係數的正負各自套到自己的軸
-    assert_eq!(
-        test_layout().route("環").points,
-        [
-            Vec3::new(-49.0, 0.0, -49.0),
-            Vec3::new(47.0, 0.0, -49.0),
-            Vec3::new(47.0, 0.0, 48.0),
-            Vec3::new(-49.0, 0.0, 48.0),
-        ]
-    );
-}
-
-#[test]
-#[should_panic(expected = "地圖沒有「外環」這條 NPC 路線")]
-fn route_lookup_panics_on_unknown_name() {
-    test_layout().route("外環");
-}
-
-#[test]
-fn rejects_route_corner_that_does_not_meet() {
-    // 中街東段停在東路西緣，再縮短就到不了東路
-    let mut osm = test_osm();
-    osm.roads[5].to = 30.0;
-    let mut own = test_own();
-    own.npc_routes[0].corners[1].ew = "中街".to_string();
-    assert_error(
-        &osm,
-        &own,
-        "NPC 路線 #0「環」轉角 #1（東路×中街）：「東路」和「中街」沒有交會",
-    );
-}
-
-#[test]
-fn rejects_route_with_single_corner() {
-    assert_own_error(
-        |own| own.npc_routes[0].corners.truncate(1),
-        "NPC 路線 #0「環」：至少要兩個轉角",
-    );
-}
-
-#[test]
-fn rejects_route_corner_with_streets_swapped() {
-    // ns 欄位填了東西向的路：車道係數會套到錯的軸，要報方向不對
-    assert_own_error(
-        |own| {
-            let corner = &mut own.npc_routes[0].corners[0];
-            std::mem::swap(&mut corner.ns, &mut corner.ew);
-        },
-        "NPC 路線 #0「環」轉角 #0（北街×西路）：「北街」的方向不對",
-    );
-}
-
-#[test]
-fn rejects_route_corner_with_north_south_street_as_ew() {
-    assert_own_error(
-        |own| own.npc_routes[0].corners[2].ew = "東路".to_string(),
-        "NPC 路線 #0「環」轉角 #2（東路×東路）：「東路」的方向不對",
-    );
-}
-
-#[test]
-fn rejects_duplicate_route_name_and_still_checks_its_corners() {
-    let mut own = test_own();
-    let mut copy = own.npc_routes[0].clone();
-    copy.corners[0].ns = "沒有路".to_string();
-    own.npc_routes.push(copy);
-    assert_error(&test_osm(), &own, "NPC 路線 #1「環」：和 #0 同名");
-    assert_error(
-        &test_osm(),
-        &own,
-        "NPC 路線 #1「環」轉角 #0（沒有路×北街）：沒有「沒有路」這條路",
-    );
 }
 
 // ============================================================================

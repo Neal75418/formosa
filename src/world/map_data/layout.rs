@@ -8,10 +8,12 @@ use super::file::{
     RouteSpec,
 };
 use super::geometry::{
-    clip_to_roads, grid_for, ground_for, lane_offset, rects_overlap, segment_reaches, walls_for,
-    GridSpec, WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE, SIDEWALK_WIDTH,
+    clip_to_roads, grid_for, ground_for, rects_overlap, segment_reaches, walls_for, GridSpec,
+    WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE,
 };
 use super::placement::{street_side, Side};
+use super::section::{check_sections, resolve_section, BandKind, Section};
+use super::surfaces::{find_crossings, lane_markings, road_surfaces, Crossing, Marking, Surface};
 use crate::world::{MapBounds, FLOOR_HEIGHT};
 
 /// 資料檔的一筆錯誤（訊息指出是哪一筆）
@@ -80,6 +82,10 @@ pub struct MapLayout {
     pub walls: [WallBox; 4],
     /// 路網的每一段，順序同資料檔
     pub segments: Vec<RoadSegmentSpec>,
+    /// 每一段路的斷面，順序同 `segments`
+    pub sections: Vec<Section>,
+    /// 交會的每一對路段與誰是主路
+    pub crossings: Vec<Crossing>,
     /// 同名路段合併成的路，順序依第一次出現
     streets: Vec<Street>,
     /// 行人 A* 網格的範圍
@@ -104,13 +110,22 @@ impl MapLayout {
     pub fn from_files(osm: &OsmFile, own: &MapFile) -> Result<Self, Vec<MapError>> {
         let mut errors = Vec::new();
         let bounds_ok = check_bounds_and_spawn(osm, own, &mut errors);
+        let before_segments = errors.len();
         check_segments(osm, bounds_ok, &mut errors);
+        // 路段本身有錯（例如同名路段寬度不一致）時，斷面的寬度檢查會連帶誤報
+        if errors.len() == before_segments {
+            check_sections(&osm.roads, &own.sections, &mut errors);
+        }
         check_footprints(osm, &mut errors);
         check_outlines(osm, bounds_ok, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
         let mut layout = Self::base(osm, own);
+        match find_crossings(&layout.segments) {
+            Ok(crossings) => layout.crossings = crossings,
+            Err(reasons) => errors.extend(reasons.into_iter().map(MapError)),
+        }
         layout.signals = layout.resolve_junctions("號誌", &osm.signal_junctions, &mut errors);
         layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
         layout.buildings = layout.resolve_landmarks(&osm.landmarks, &own.landmarks, &mut errors);
@@ -139,7 +154,15 @@ impl MapLayout {
             ground_center,
             ground_collider_half_extents,
             segments: osm.roads.clone(),
+            sections: osm
+                .roads
+                .iter()
+                .map(|seg| {
+                    resolve_section(seg, own.sections.iter().find(|s| s.street == seg.street))
+                })
+                .collect(),
             streets: build_streets(&osm.roads),
+            crossings: Vec::new(),
             signals: Vec::new(),
             routes: Vec::new(),
             buildings: Vec::new(),
@@ -163,6 +186,16 @@ impl MapLayout {
                 })
                 .collect(),
         }
+    }
+
+    /// 整個路網的路面：互不重疊，加起來剛好蓋滿每段路的範圍
+    pub fn road_surfaces(&self) -> Vec<Surface> {
+        road_surfaces(&self.segments, &self.sections, &self.crossings)
+    }
+
+    /// 整個路網的車道標線
+    pub fn lane_markings(&self) -> Vec<Marking> {
+        lane_markings(&self.segments, &self.sections, &self.crossings)
     }
 
     /// 所有的路
@@ -191,10 +224,19 @@ impl MapLayout {
         self.pedestrian_area().inflate(-FLEE_INSET)
     }
 
-    /// 路北側（−Z）人行道的中線 Z
+    /// 東西向的路北側（−Z）人行道的中線 Z（名稱寫在程式裡，打錯字或不是有人行道的路時在這裡 panic）
     pub fn north_sidewalk_z(&self, name: &str) -> f32 {
-        let s = self.street(name);
-        s.at - (s.width / 2.0 - SIDEWALK_WIDTH / 2.0)
+        let i = self
+            .segments
+            .iter()
+            .position(|s| s.street == name && s.kind == RoadKind::Asphalt)
+            .unwrap_or_else(|| panic!("地圖沒有「{name}」這條有車行段的路"));
+        let north = self.sections[i].bands[0];
+        assert!(
+            self.segments[i].axis == RoadAxis::EastWest && north.kind == BandKind::Sidewalk,
+            "「{name}」不是東西向、有人行道的路"
+        );
+        f32::midpoint(north.lo, north.hi)
     }
 
     /// 路的中線位置（南北向是 X、東西向是 Z）
@@ -305,17 +347,20 @@ impl MapLayout {
             }
             let mut points = Vec::new();
             for (k, corner) in spec.corners.iter().enumerate() {
-                // 先確認方向：車道係數依欄位套到南北向、東西向的路
+                // 先確認方向：車道依欄位套到南北向、東西向的路
                 let resolved = self
                     .street_on(&corner.ns, RoadAxis::NorthSouth)
-                    .and_then(|_| self.street_on(&corner.ew, RoadAxis::EastWest))
-                    .and_then(|_| self.junction(&corner.ns, &corner.ew));
+                    .and_then(|ns| Ok((ns, self.street_on(&corner.ew, RoadAxis::EastWest)?)))
+                    .and_then(|(ns, ew)| {
+                        self.junction(&corner.ns, &corner.ew)?;
+                        Ok(Vec3::new(
+                            self.corner_lane(ns, corner.ns_lane, ew)?,
+                            0.0,
+                            self.corner_lane(ew, corner.ew_lane, ns)?,
+                        ))
+                    });
                 match resolved {
-                    Ok(j) => points.push(Vec3::new(
-                        j.center.x + corner.ns_lane * lane_offset(j.ns_width),
-                        0.0,
-                        j.center.z + corner.ew_lane * lane_offset(j.ew_width),
-                    )),
+                    Ok(point) => points.push(point),
                     Err(reason) => errors.push(MapError(format!(
                         "NPC 路線 #{i}「{}」轉角 #{k}（{}×{}）：{reason}",
                         spec.name, corner.ns, corner.ew
@@ -328,6 +373,49 @@ impl MapLayout {
             });
         }
         routes
+    }
+
+    /// 路線轉角在 street 上的橫向位置：這條路接到 cross 那個路口的每一段車行段，從路緣數來第 lane 線的中心。
+    /// 數不到，或接進來的兩段算出來不一樣（西寧南路兩段在漢口街口），都回傳原因
+    fn corner_lane(&self, street: &Street, lane: i32, cross: &Street) -> Result<f32, String> {
+        let side = match (street.axis, lane < 0) {
+            (RoadAxis::NorthSouth, true) => "西",
+            (RoadAxis::NorthSouth, false) => "東",
+            (RoadAxis::EastWest, true) => "北",
+            (RoadAxis::EastWest, false) => "南",
+        };
+        if lane == 0 {
+            return Err(format!("「{}」的車道從 ±1 數起，不能是 0", street.name));
+        }
+        let mut found: Option<f32> = None;
+        for (seg, section) in self.segments.iter().zip(&self.sections) {
+            if seg.street != street.name
+                || seg.kind != RoadKind::Asphalt
+                || !segment_reaches(seg.from, seg.to, cross.at, cross.width / 2.0)
+            {
+                continue;
+            }
+            let center = section.lane_center(lane).ok_or_else(|| {
+                format!(
+                    "「{}」（{}～{}）從{side}側的路緣數來沒有第 {} 線",
+                    street.name,
+                    seg.from,
+                    seg.to,
+                    lane.unsigned_abs()
+                )
+            })?;
+            match found {
+                Some(first) if (first - center).abs() > JUNCTION_EPSILON => {
+                    return Err(format!(
+                        "「{}」接到這個路口的兩段，從{side}側數來第 {} 線的位置不一樣（{first}、{center}）",
+                        street.name,
+                        lane.unsigned_abs()
+                    ));
+                }
+                _ => found = Some(center),
+            }
+        }
+        found.ok_or_else(|| format!("「{}」在這個路口沒有車行段", street.name))
     }
 
     /// 一般建築：地標與公園的輪廓、每棟地標的後巷與前庭先保留，夠大的建築輪廓擺成錨點，
@@ -517,12 +605,8 @@ fn check_segments(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
                 seg.width
             )));
         }
-        if seg.kind == RoadKind::Asphalt && seg.width <= SIDEWALK_WIDTH * 2.0 {
-            errors.push(MapError(format!(
-                "{tag}：柏油路寬 {} 要大於兩側人行道 {}",
-                seg.width,
-                SIDEWALK_WIDTH * 2.0
-            )));
+        if seg.kind == RoadKind::Pedestrian && seg.oneway.is_some() {
+            errors.push(MapError(format!("{tag}：徒步街不能標單行")));
         }
         let (low, high) = match seg.axis {
             RoadAxis::NorthSouth => (b.min_x, b.max_x),

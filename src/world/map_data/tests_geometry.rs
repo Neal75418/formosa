@@ -31,6 +31,7 @@ pub(super) fn road(
         from,
         to,
         kind: RoadKind::Asphalt,
+        oneway: None,
     }
 }
 
@@ -589,28 +590,50 @@ fn nearest_on_street_uses_the_centerline_of_a_road_narrower_than_the_inset() {
 
 #[test]
 fn sidewalk_lines_run_down_the_middle_of_each_sidewalk() {
-    // 車行道寬 12：人行道寬 4，中線離路中線 4 m；長 50、間距 24 → 取最接近的等分（兩段，每段 25）
+    // 路寬 12（x 4～16）、人行道 2.5：中線在 x 5.25 與 14.75；長 50、間距 24 → 取最接近的等分（兩段，每段 25）
     let streets = [road("直路", RoadAxis::NorthSouth, 10.0, 12.0, 0.0, 50.0)];
-    let lines = sidewalk_lines(&streets, 24.0);
+    let spec = SectionSpec {
+        street: "直路".to_string(),
+        sidewalk: Some(2.5),
+        bands: None,
+    };
+    let sections = [resolve_section(&streets[0], Some(&spec))];
+    let lines = sidewalk_lines(&streets, &sections, 24.0);
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0].name, "直路西側#0");
     assert_eq!(
         lines[0].points,
         [
-            Vec2::new(6.0, 0.0),
-            Vec2::new(6.0, 25.0),
-            Vec2::new(6.0, 50.0)
+            Vec2::new(5.25, 0.0),
+            Vec2::new(5.25, 25.0),
+            Vec2::new(5.25, 50.0)
         ]
     );
     assert_eq!(lines[1].name, "直路東側#0");
-    assert_eq!(lines[1].points[0], Vec2::new(14.0, 0.0));
+    assert_eq!(lines[1].points[0], Vec2::new(14.75, 0.0));
+}
+
+#[test]
+fn sidewalk_lines_on_a_divided_road_use_the_outer_sidewalks() {
+    // 中華路那種逐條給的路：路線走兩端的人行道（x 63.55～80.8 的中線 72.175），不走分隔島
+    let layout = crate::world::ximending_layout();
+    let lines = sidewalk_lines(&layout.segments, &layout.sections, 24.0);
+    let zhonghua: Vec<f32> = lines
+        .iter()
+        .filter(|l| l.name.starts_with("中華路"))
+        .map(|l| l.points[0].x)
+        .collect();
+    assert_eq!(zhonghua.len(), 2);
+    assert!((zhonghua[0] - 72.175).abs() < 1e-3, "{zhonghua:?}");
+    assert!((zhonghua[1] - 133.425).abs() < 1e-3, "{zhonghua:?}");
 }
 
 #[test]
 fn sidewalk_lines_on_a_pedestrian_street_sit_a_quarter_width_from_the_facade() {
     // 徒步街寬 10：兩條路線各離中線 2.5 m；比間距短的路段至少有頭尾兩點
     let streets = [paved("橫街", RoadAxis::EastWest, 0.0, 10.0, 0.0, 8.0)];
-    let lines = sidewalk_lines(&streets, 20.0);
+    let sections = [resolve_section(&streets[0], None)];
+    let lines = sidewalk_lines(&streets, &sections, 20.0);
     assert_eq!(lines[0].name, "橫街北側#0");
     assert_eq!(
         lines[0].points,

@@ -1,11 +1,17 @@
-//! 道路網格佈局
+//! 道路網格佈局：照拼路面的結果生成每一塊路面與標線
 
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 
-use crate::world::constants::{PAVING_LIFT, ROAD_Y};
-use crate::world::roads::{spawn_road_segment, RoadType};
-use crate::world::{MapLayout, RoadAxis, RoadKind};
+use crate::world::constants::{PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT};
+use crate::world::roads::{spawn_lane_markings, world_tiled_plane, MarkingMaterials};
+use crate::world::{MapLayout, SurfaceKind};
+
+/// 柏油每幾公尺鋪一張貼圖
+const ASPHALT_TILE: f32 = 4.0;
+
+/// 地磚（人行道、徒步鋪面）每幾公尺鋪一張貼圖
+const PAVING_TILE: f32 = 2.0;
 
 /// 路面貼圖的載入設定：重複取樣。路面的 UV 照實際尺寸超出 0～1，
 /// 預設的取樣方式遇到超出的部分只會拉長邊緣的像素
@@ -17,7 +23,14 @@ fn tiled(settings: &mut ImageLoaderSettings) {
     });
 }
 
-/// 道路材質與道路網格生成
+/// 一種路面的材質、高度與貼圖大小（沒貼圖的是純色，UV 用不到）
+struct SurfaceLook {
+    material: Handle<StandardMaterial>,
+    lift: f32,
+    tile: f32,
+}
+
+/// 道路材質與路面、標線生成
 pub(super) fn setup_roads(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
@@ -25,64 +38,81 @@ pub(super) fn setup_roads(
     asset_server: &Res<AssetServer>,
     layout: &MapLayout,
 ) {
-    // === 道路材質 (支援貼圖載入) ===
-
-    // 柏油路材質
     let asphalt_texture: Handle<Image> =
         asset_server.load_with_settings("textures/roads/asphalt.jpg", tiled);
-    let road_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.15, 0.15, 0.15),
-        base_color_texture: Some(asphalt_texture),
-        perceptual_roughness: 0.7,
-        ..default()
-    });
-
-    // 道路標線 (黃線) - 純色即可
-    let line_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.8, 0.0), // 黃色
-        unlit: true,
-        ..default()
-    });
-
-    // 徒步區材質 (紅磚鋪石貼圖 - 西門町風格)
     let paving_texture: Handle<Image> =
         asset_server.load_with_settings("textures/roads/paving.jpg", tiled);
-    let pedestrian_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.75, 0.55, 0.45), // 暖紅磚色 (貼圖調色)
-        base_color_texture: Some(paving_texture),
-        perceptual_roughness: 0.8,
-        ..default()
-    });
-
-    // === 2. 路網：資料檔的每一段路 ===
-    for seg in &layout.segments {
-        let (material, y, road_type) = match seg.kind {
-            RoadKind::Asphalt => (road_mat.clone(), ROAD_Y, RoadType::Asphalt),
-            RoadKind::Pedestrian => (
-                pedestrian_mat.clone(),
-                ROAD_Y + PAVING_LIFT,
-                RoadType::Pedestrian,
-            ),
-        };
-        let center = f32::midpoint(seg.from, seg.to);
-        let length = seg.to - seg.from;
-        let (pos, width_x, width_z) = match seg.axis {
-            RoadAxis::NorthSouth => (Vec3::new(seg.at, y, center), seg.width, length),
-            RoadAxis::EastWest => (Vec3::new(center, y, seg.at), length, seg.width),
-        };
-        spawn_road_segment(
-            commands,
-            meshes,
-            materials,
-            material,
-            line_mat.clone(),
-            pos,
-            width_x,
-            width_z,
-            seg.axis,
-            road_type,
-        );
+    let mut look = |base_color: Color, texture: Option<&Handle<Image>>, roughness: f32| {
+        materials.add(StandardMaterial {
+            base_color,
+            base_color_texture: texture.cloned(),
+            perceptual_roughness: roughness,
+            ..default()
+        })
+    };
+    // 柏油；人行道用同一張地磚貼圖調成灰色，和徒步區的暖紅磚分開
+    let asphalt = look(Color::srgb(0.15, 0.15, 0.15), Some(&asphalt_texture), 0.7);
+    let sidewalk = look(Color::srgb(0.62, 0.62, 0.6), Some(&paving_texture), 0.85);
+    let curb = look(Color::srgb(0.72, 0.72, 0.7), None, 0.8);
+    let island = look(Color::srgb(0.24, 0.4, 0.2), None, 0.95);
+    let paving = look(Color::srgb(0.75, 0.55, 0.45), Some(&paving_texture), 0.8);
+    let surface_look = |kind: SurfaceKind| match kind {
+        SurfaceKind::Carriageway => SurfaceLook {
+            material: asphalt.clone(),
+            lift: 0.0,
+            tile: ASPHALT_TILE,
+        },
+        SurfaceKind::Sidewalk => SurfaceLook {
+            material: sidewalk.clone(),
+            lift: SIDEWALK_LIFT,
+            tile: PAVING_TILE,
+        },
+        SurfaceKind::Curb => SurfaceLook {
+            material: curb.clone(),
+            lift: SIDEWALK_LIFT,
+            tile: PAVING_TILE,
+        },
+        SurfaceKind::Island => SurfaceLook {
+            material: island.clone(),
+            lift: SIDEWALK_LIFT,
+            tile: PAVING_TILE,
+        },
+        SurfaceKind::Paving => SurfaceLook {
+            material: paving.clone(),
+            lift: PAVING_LIFT,
+            tile: PAVING_TILE,
+        },
+    };
+    for surface in layout.road_surfaces() {
+        let look = surface_look(surface.kind);
+        let centre = surface.rect.center();
+        commands.spawn((
+            Mesh3d(meshes.add(world_tiled_plane(surface.rect, look.tile))),
+            MeshMaterial3d(look.material),
+            Transform::from_xyz(centre.x, ROAD_Y + look.lift, centre.y),
+        ));
     }
+
+    // 標線是純色，不受光照影響（夜裡也看得到）
+    let marking_materials = MarkingMaterials {
+        white: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.85, 0.85, 0.82),
+            unlit: true,
+            ..default()
+        }),
+        yellow: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.8, 0.0),
+            unlit: true,
+            ..default()
+        }),
+    };
+    spawn_lane_markings(
+        commands,
+        meshes,
+        &marking_materials,
+        ROAD_Y,
+        &layout.lane_markings(),
+    );
 }
 
 #[cfg(test)]

@@ -7,22 +7,23 @@
     // 可活動範圍
     bounds: (min_x: -321.5, max_x: 169.1, min_z: -178.9, max_z: 134.6),
     // 路網：at 是中線位置（南北向是 X、東西向是 Z），from／to 是沿路方向的起訖；路寬是兩側建築立面之間的距離。
-    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）
+    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）；oneway 是單行的方向（依 OSM 標註的長度加權），
+    // Increasing 往沿路座標變大（南北向往南、東西向往東）、Decreasing 往變小，沒寫是雙向
     roads: [
         (street: "康定路", axis: NorthSouth, at: -289.7, width: 15.5, from: -178.9, to: 134.6, kind: Asphalt),
-        (street: "昆明街", axis: NorthSouth, at: -145.7, width: 12.5, from: -178.9, to: 134.6, kind: Asphalt),
+        (street: "昆明街", axis: NorthSouth, at: -145.7, width: 12.5, from: -178.9, to: 134.6, kind: Asphalt, oneway: Some(Decreasing)),
         (street: "西寧南路", axis: NorthSouth, at: -68.1, width: 17.0, from: -178.9, to: -154.9, kind: Asphalt),
-        (street: "西寧南路", axis: NorthSouth, at: -68.1, width: 17.0, from: -139.9, to: 134.6, kind: Asphalt),
-        (street: "漢中街", axis: NorthSouth, at: 0.0, width: 11.5, from: -178.9, to: -154.9, kind: Asphalt),
+        (street: "西寧南路", axis: NorthSouth, at: -68.1, width: 17.0, from: -139.9, to: 134.6, kind: Asphalt, oneway: Some(Increasing)),
+        (street: "漢中街", axis: NorthSouth, at: 0.0, width: 11.5, from: -178.9, to: -154.9, kind: Asphalt, oneway: Some(Increasing)),
         (street: "漢中街", axis: NorthSouth, at: 0.0, width: 11.5, from: -139.9, to: -6.5, kind: Pedestrian),
         (street: "中華路", axis: NorthSouth, at: 102.8, width: 78.5, from: -178.9, to: 134.6, kind: Asphalt),
-        (street: "漢口街", axis: EastWest, at: -147.4, width: 15.0, from: -321.5, to: 169.1, kind: Asphalt),
-        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: -321.5, to: -297.45, kind: Asphalt),
+        (street: "漢口街", axis: EastWest, at: -147.4, width: 15.0, from: -321.5, to: 169.1, kind: Asphalt, oneway: Some(Increasing)),
+        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: -321.5, to: -297.45, kind: Asphalt, oneway: Some(Decreasing)),
         (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: -281.95, to: 63.55, kind: Pedestrian),
-        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: 142.05, to: 169.1, kind: Asphalt),
-        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 13.0, from: -321.5, to: -76.6, kind: Asphalt),
+        (street: "武昌街", axis: EastWest, at: -82.2, width: 13.0, from: 142.05, to: 169.1, kind: Asphalt, oneway: Some(Decreasing)),
+        (street: "峨嵋街", axis: EastWest, at: 0.0, width: 13.0, from: -321.5, to: -76.6, kind: Asphalt, oneway: Some(Increasing)),
         (street: "峨嵋街", axis: EastWest, at: 0.0, width: 13.0, from: -59.6, to: 63.55, kind: Pedestrian),
-        (street: "成都路", axis: EastWest, at: 69.6, width: 15.5, from: -321.5, to: 35.6, kind: Asphalt),
+        (street: "成都路", axis: EastWest, at: 69.6, width: 15.5, from: -321.5, to: 35.6, kind: Asphalt, oneway: Some(Decreasing)),
         (street: "成都路", axis: EastWest, at: 69.6, width: 15.5, from: 35.6, to: 169.1, kind: Asphalt),
     ],
     // 有號誌的路口：兩條路名（南北向, 東西向）

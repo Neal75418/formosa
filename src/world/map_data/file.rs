@@ -3,7 +3,7 @@
 //! 分成兩個檔案：
 //! - `ximending_osm.ron`（[`OsmFile`]）：OpenStreetMap 衍生的幾何資料，由 `tools/map/ximending_osm.py` 產生，
 //!   依 ODbL 提供，所以和自創內容分開存
-//! - `ximending.ron`（[`MapFile`]）：自創內容（出生點、NPC 車路線、地標在遊戲裡的名稱）
+//! - `ximending.ron`（[`MapFile`]）：自創內容（出生點、路的斷面、NPC 車路線、地標在遊戲裡的名稱）
 //!
 //! 每個格式型別都加 `deny_unknown_fields`：多寫或拼錯的欄位要在讀檔時報錯，不能默默忽略
 
@@ -33,6 +33,8 @@ pub struct OsmFile {
 pub struct MapFile {
     /// 玩家出生點 (x, z)
     pub spawn: (f32, f32),
+    /// 路的斷面：每條有車行段的路一筆
+    pub sections: Vec<SectionSpec>,
     /// NPC 車路線
     pub npc_routes: Vec<RouteSpec>,
     /// 要蓋出來的地標，順序就是生成順序
@@ -67,6 +69,15 @@ pub enum RoadKind {
     Pedestrian,
 }
 
+/// 單行的方向
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneWay {
+    /// 往沿路座標變大的方向：南北向往南（+Z）、東西向往東（+X）
+    Increasing,
+    /// 往沿路座標變小的方向：南北向往北、東西向往西
+    Decreasing,
+}
+
 /// 一段路：`at` 是中線位置，`from`／`to` 是沿路方向的起訖；`width` 是兩側建築立面之間的距離
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +89,32 @@ pub struct RoadSegmentSpec {
     pub from: f32,
     pub to: f32,
     pub kind: RoadKind,
+    /// 單行的方向；不寫是雙向。徒步街不能寫
+    #[serde(default)]
+    pub oneway: Option<OneWay>,
+}
+
+/// 一條路的斷面：一般的路只給人行道寬（`sidewalk`，車行道是路寬扣掉兩側人行道），
+/// 有分隔島的路由西到東（南北向）或由北到南（東西向）逐條給（`bands`），兩者擇一
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SectionSpec {
+    pub street: String,
+    #[serde(default)]
+    pub sidewalk: Option<f32>,
+    #[serde(default)]
+    pub bands: Option<Vec<BandSpec>>,
+}
+
+/// 逐條給的斷面上的一條
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum BandSpec {
+    /// 人行道（寬度）
+    Sidewalk(f32),
+    /// 車行道（寬度, 車道數）
+    Carriageway(f32, u32),
+    /// 分隔島（寬度）
+    Island(f32),
 }
 
 /// 地標的輪廓：外接矩形與 OpenStreetMap 標的樓層數（沒標是 `None`）
@@ -123,12 +160,12 @@ pub struct RouteSpec {
     pub corners: Vec<CornerSpec>,
 }
 
-/// 路線轉角：兩條路名，各帶一個車道係數
+/// 路線轉角：兩條路名，各帶一個車道：從路緣數來第幾線，負的從西或北側的路緣數、正的從東或南側數
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CornerSpec {
     pub ns: String,
-    pub ns_lane: f32,
+    pub ns_lane: i32,
     pub ew: String,
-    pub ew_lane: f32,
+    pub ew_lane: i32,
 }

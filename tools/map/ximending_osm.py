@@ -652,6 +652,11 @@ def ron_segment_ends(seg, segments):
     return out
 
 
+def ron_oneway(value):
+    """單行的路段才寫 oneway（遊戲那邊不寫是雙向）：往沿路座標變大是 Increasing、變小是 Decreasing"""
+    return {None: "", "+": ", oneway: Some(Increasing)", "-": ", oneway: Some(Decreasing)"}[value]
+
+
 def ron_rect(x0, x1, z0, z1):
     return f"(min_x: {ron_num(x0)}, max_x: {ron_num(x1)}, min_z: {ron_num(z0)}, max_z: {ron_num(z1)})"
 
@@ -680,7 +685,8 @@ def ron_text(layout):
         "    // 可活動範圍",
         f"    bounds: {ron_rect(b['min_x'], b['max_x'], b['min_z'], b['max_z'])},",
         "    // 路網：at 是中線位置（南北向是 X、東西向是 Z），from／to 是沿路方向的起訖；路寬是兩側建築立面之間的距離。",
-        "    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）",
+        "    // 接到交叉路的那一端剛好在那條路的路緣（中線 ± 半個路寬）；oneway 是單行的方向（依 OSM 標註的長度加權），",
+        "    // Increasing 往沿路座標變大（南北向往南、東西向往東）、Decreasing 往變小，沒寫是雙向",
         "    roads: [",
     ]
     for s in layout["segments"]:
@@ -689,7 +695,7 @@ def ron_text(layout):
         out.append(
             f'        (street: "{s["name"]}", axis: {"NorthSouth" if ns else "EastWest"}, at: {ron_num(s["x"] if ns else s["z"])}, '
             f'width: {ron_num(s["width"])}, from: {start}, to: {end}, '
-            f'kind: {"Asphalt" if s["kind"] == "road" else "Pedestrian"}),'
+            f'kind: {"Asphalt" if s["kind"] == "road" else "Pedestrian"}{ron_oneway(s["oneway"])}),'
         )
     out += ["    ],", "    // 有號誌的路口：兩條路名（南北向, 東西向）", "    signal_junctions: ["]
     ns_names = {s["name"] for s in layout["segments"] if s["axis"] == "z"}

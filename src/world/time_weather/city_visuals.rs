@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
 use crate::core::WorldTime;
-use crate::world::{BuildingWindow, NeonSign};
+use crate::world::{BuildingWindow, NeonSign, RoadsideFixture};
 
 /// 窗戶更新計時器（效能優化：避免每幀更新）
 #[derive(Resource)]
@@ -205,6 +205,7 @@ pub fn spawn_neon_sign(
             Name::new(format!("NeonSign_{text}")),
             // 招牌碰撞體
             Collider::cuboid(size.x / 2.0 + 0.1, size.y / 2.0 + 0.05, size.z / 2.0 + 0.05),
+            RoadsideFixture,
             RigidBody::Fixed,
         ))
         .with_children(|parent| {

@@ -6,6 +6,8 @@
 //! - `placement`：沿路排點、判斷建築正面的規則
 //! - `blocks`：一般建築怎麼擺（有輪廓的當錨點、其餘臨街面用街屋補滿）
 //! - `props`：西門町街道上的東西（路燈、看板、路邊的車……）放哪裡
+//! - `section`：路的斷面（人行道、車行道、分隔島各在哪裡，車道幾線、往哪走）
+//! - `surfaces`：拼路面（路網拆成互不重疊的路面矩形）與標線
 
 mod blocks;
 mod file;
@@ -13,14 +15,26 @@ mod geometry;
 mod layout;
 mod placement;
 mod props;
+mod section;
+mod surfaces;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_buildings;
 #[cfg(test)]
+mod tests_crossings;
+#[cfg(test)]
 mod tests_geometry;
 #[cfg(test)]
 mod tests_numbers;
+#[cfg(test)]
+mod tests_routes;
+#[cfg(test)]
+mod tests_sections;
+#[cfg(test)]
+mod tests_surface_rules;
+#[cfg(test)]
+mod tests_surfaces;
 #[cfg(test)]
 mod tests_ximending;
 
@@ -29,6 +43,10 @@ pub use geometry::*;
 pub use layout::*;
 pub use placement::*;
 pub use props::*;
+// 非測試的程式只經過 MapLayout 的欄位用到斷面，沒有直接寫出這些型別的名字
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use section::*;
+pub use surfaces::*;
 
 use bevy::prelude::*;
 

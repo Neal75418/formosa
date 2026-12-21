@@ -1,210 +1,76 @@
 //! 道路系統
 //!
-//! 處理道路、人行道、車道標線等的生成
+//! 照拼路面的結果生成路面（車行道、人行道、路緣石、分隔島、徒步鋪面）、車道標線與斑馬線
+
+use std::collections::HashMap;
 
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
-use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS, SIDEWALK_LIFT};
-use super::map_data::{RoadAxis, SIDEWALK_WIDTH};
+use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS};
+use super::map_data::{Marking, MarkingColor};
 
-// ============================================================================
-// 道路系統輔助結構
-// ============================================================================
-/// 道路類型
-#[derive(PartialEq)]
-pub enum RoadType {
-    Asphalt,    // 柏油車道 (有黃線，兩側有人行道)
-    Pedestrian, // 徒步區 (紅磚鋪面，無車道線)
-}
-
-/// 道路佈局計算結果
-pub struct RoadLayout {
-    pub is_horizontal: bool,
-    pub road_len: f32,
-    pub total_width: f32,
-}
-
-impl RoadLayout {
-    /// 建立新實例：方向照地圖資料，不從長寬比推（比路寬還短的路段會推錯）
-    pub fn new(width_x: f32, width_z: f32, axis: RoadAxis) -> Self {
-        let is_horizontal = axis == RoadAxis::EastWest;
-        let (road_len, total_width) = if is_horizontal {
-            (width_x, width_z)
-        } else {
-            (width_z, width_x)
-        };
-        Self {
-            is_horizontal,
-            road_len,
-            total_width,
-        }
-    }
-}
-
-/// 建立帶有平鋪 UV 的平面 `Mesh`
-/// `tile_size`: 每個貼圖覆蓋的實際大小 (米)
-pub fn create_tiled_plane(width: f32, height: f32, tile_size: f32) -> Mesh {
-    // 計算 UV 縮放倍數
-    let u_scale = width / tile_size;
-    let v_scale = height / tile_size;
-
-    // 從 Bevy 內建的 Plane 開始
-    let mut mesh = Plane3d::default().mesh().size(width, height).build();
-
-    // 修改 UV 座標以支援平鋪
-    if let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
-        for uv in uvs.iter_mut() {
-            uv[0] *= u_scale;
-            uv[1] *= v_scale;
-        }
-    }
-
+/// XZ 平面上一塊矩形路面的 `Mesh`：以矩形中心為原點（`Transform` 放在矩形中心），
+/// UV 照世界座標（每 `tile_size` 公尺鋪一張貼圖）。路面切成很多塊之後，相鄰兩塊的貼圖才接得起來
+pub fn world_tiled_plane(rect: Rect, tile_size: f32) -> Mesh {
+    let centre = rect.center();
+    let mut mesh = Plane3d::default()
+        .mesh()
+        .size(rect.width(), rect.height())
+        .build();
+    let uvs: Vec<[f32; 2]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(positions)) => positions
+            .iter()
+            .map(|p| [(centre.x + p[0]) / tile_size, (centre.y + p[2]) / tile_size])
+            .collect(),
+        _ => unreachable!("Plane3d 的頂點是 Float32x3"),
+    };
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh
 }
 
-/// 生成徒步區道路
-pub fn spawn_pedestrian_road(
-    commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    material: Handle<StandardMaterial>,
-    pos: Vec3,
-    width_x: f32,
-    width_z: f32,
-) {
-    let tile_size = 2.0;
-    let tiled_mesh = create_tiled_plane(width_x, width_z, tile_size);
-
-    commands.spawn((
-        Mesh3d(meshes.add(tiled_mesh)),
-        MeshMaterial3d(material),
-        Transform::from_translation(pos),
-        GlobalTransform::default(),
-        Visibility::default(),
-    ));
+/// 車道標線的材質：白、黃各一個
+pub struct MarkingMaterials {
+    pub white: Handle<StandardMaterial>,
+    pub yellow: Handle<StandardMaterial>,
 }
 
-/// 生成車道標線
+/// 生成車道標線：薄薄一片，頂面在 `LANE_LINE_TOP`；同尺寸的標線（車道虛線）共用一個 mesh
 pub fn spawn_lane_markings(
-    parent: &mut ChildSpawnerCommands,
+    commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    line_mat: Handle<StandardMaterial>,
-    layout: &RoadLayout,
+    materials: &MarkingMaterials,
+    road_y: f32,
+    markings: &[Marking],
 ) {
-    let line_width = 0.2;
-    let line_gap = 0.15;
-
-    let (lx, lz, gap_vec) = if layout.is_horizontal {
-        (layout.road_len, line_width, Vec3::new(0.0, 0.0, line_gap))
-    } else {
-        (line_width, layout.road_len, Vec3::new(line_gap, 0.0, 0.0))
-    };
-
-    // 雙黃線 - 使用 Cuboid 確保正確的水平方向
-    let line_height = MARKING_THICKNESS;
-    for offset in [-gap_vec, gap_vec] {
-        parent.spawn((
-            Mesh3d(meshes.add(Cuboid::new(lx, line_height, lz))),
-            MeshMaterial3d(line_mat.clone()),
-            Transform::from_translation(
-                Vec3::new(0.0, LANE_LINE_TOP - line_height / 2.0, 0.0) + offset,
-            ),
-            GlobalTransform::default(),
-        ));
-    }
-}
-
-/// 生成人行道
-pub fn spawn_sidewalks(
-    commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<StandardMaterial>>,
-    pos: Vec3,
-    layout: &RoadLayout,
-    drive_width: f32,
-) {
-    let sidewalk_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.55, 0.45, 0.4),
-        perceptual_roughness: 0.85,
-        ..default()
-    });
-
-    let (sw_x, sw_z) = if layout.is_horizontal {
-        (layout.road_len, SIDEWALK_WIDTH)
-    } else {
-        (SIDEWALK_WIDTH, layout.road_len)
-    };
-
-    let offset = (drive_width / 2.0) + (SIDEWALK_WIDTH / 2.0);
-    let offsets = if layout.is_horizontal {
-        [
-            Vec3::new(0.0, SIDEWALK_LIFT, offset),
-            Vec3::new(0.0, SIDEWALK_LIFT, -offset),
-        ]
-    } else {
-        [
-            Vec3::new(offset, SIDEWALK_LIFT, 0.0),
-            Vec3::new(-offset, SIDEWALK_LIFT, 0.0),
-        ]
-    };
-
-    for sidewalk_offset in offsets {
+    // 以 0.1 mm 為單位的尺寸 → mesh
+    let mut shared: HashMap<(i64, i64), Handle<Mesh>> = HashMap::new();
+    for m in markings {
+        let size = m.rect.size();
+        #[allow(clippy::cast_possible_truncation)]
+        let key = (
+            (f64::from(size.x) * 10_000.0).round() as i64,
+            (f64::from(size.y) * 10_000.0).round() as i64,
+        );
+        let mesh = shared
+            .entry(key)
+            .or_insert_with(|| meshes.add(Cuboid::new(size.x, MARKING_THICKNESS, size.y)))
+            .clone();
+        let material = match m.color {
+            MarkingColor::White => materials.white.clone(),
+            MarkingColor::Yellow => materials.yellow.clone(),
+        };
+        let centre = m.rect.center();
         commands.spawn((
-            Mesh3d(meshes.add(Plane3d::default().mesh().size(sw_x, sw_z))),
-            MeshMaterial3d(sidewalk_mat.clone()),
-            Transform::from_translation(pos + sidewalk_offset),
-            GlobalTransform::default(),
-            Visibility::default(),
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_xyz(
+                centre.x,
+                road_y + LANE_LINE_TOP - MARKING_THICKNESS / 2.0,
+                centre.y,
+            ),
         ));
     }
-}
-
-/// 生成道路段（含車道線和人行道）
-pub fn spawn_road_segment(
-    commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<StandardMaterial>>,
-    material: Handle<StandardMaterial>,
-    line_mat: Handle<StandardMaterial>,
-    pos: Vec3,
-    width_x: f32,
-    width_z: f32,
-    axis: RoadAxis,
-    road_type: RoadType,
-) {
-    if road_type == RoadType::Pedestrian {
-        spawn_pedestrian_road(commands, meshes, material, pos, width_x, width_z);
-        return;
-    }
-
-    // 車行道 (Asphalt)
-    let layout = RoadLayout::new(width_x, width_z, axis);
-    let drive_width = layout.total_width - SIDEWALK_WIDTH * 2.0;
-
-    let (drive_x, drive_z) = if layout.is_horizontal {
-        (layout.road_len, drive_width)
-    } else {
-        (drive_width, layout.road_len)
-    };
-
-    // 中央車道
-    let asphalt_mesh = create_tiled_plane(drive_x, drive_z, 4.0);
-    commands
-        .spawn((
-            Mesh3d(meshes.add(asphalt_mesh)),
-            MeshMaterial3d(material),
-            Transform::from_translation(pos),
-            GlobalTransform::default(),
-            Visibility::default(),
-            InheritedVisibility::default(),
-            ViewVisibility::default(),
-        ))
-        .with_children(|parent| {
-            spawn_lane_markings(parent, meshes, line_mat, &layout);
-        });
-
-    // 人行道
-    spawn_sidewalks(commands, meshes, materials, pos, &layout, drive_width);
 }
 
 /// 斑馬線每條條紋的中心與尺寸：條紋沿斑馬線延伸的方向（行人行走方向）排開、橫跨整條路；
@@ -300,12 +166,27 @@ mod tests {
     }
 
     #[test]
-    fn road_layout_follows_axis_not_proportions() {
-        // 寬 40、長 30 的南北向路段：方向照資料，不從長寬比推（短路段會推錯）
-        let layout = RoadLayout::new(40.0, 30.0, RoadAxis::NorthSouth);
-        assert!(!layout.is_horizontal);
-        assert_eq!((layout.road_len, layout.total_width), (30.0, 40.0));
-        let layout = RoadLayout::new(16.0, 16.0, RoadAxis::EastWest);
-        assert!(layout.is_horizontal);
+    fn world_tiled_plane_uvs_follow_world_coordinates() {
+        // 矩形 x 2～6、z 10～12（中心 4, 11），每 2 m 一張貼圖：頂點以中心為原點，UV＝世界座標 ÷ 2
+        let mesh = world_tiled_plane(Rect::new(2.0, 10.0, 6.0, 12.0), 2.0);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("沒有頂點");
+        };
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("沒有 UV");
+        };
+        let mut corners: Vec<(i32, i32)> = Vec::new();
+        for (p, uv) in positions.iter().zip(uvs) {
+            assert_eq!(p[1], 0.0);
+            let world = (4.0 + p[0], 11.0 + p[2]);
+            assert_eq!(*uv, [world.0 / 2.0, world.1 / 2.0]);
+            #[allow(clippy::cast_possible_truncation)]
+            corners.push((world.0.round() as i32, world.1.round() as i32));
+        }
+        corners.sort_unstable();
+        assert_eq!(corners, [(2, 10), (2, 12), (6, 10), (6, 12)]);
     }
 }

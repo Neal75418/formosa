@@ -6,9 +6,6 @@ use super::file::{RoadAxis, RoadSegmentSpec};
 use super::layout::Junction;
 use crate::world::MapBounds;
 
-/// 車行道兩側人行道的寬度（全路網共用一個值）
-pub const SIDEWALK_WIDTH: f32 = 4.0;
-
 /// 行人逃跑目標離越界線（地圖邊界）的距離
 pub const FLEE_INSET: f32 = 5.0;
 
@@ -210,10 +207,4 @@ pub fn zebra_crossings(junction: &Junction, y: f32) -> Vec<(Vec3, f32, bool)> {
     .zip(junction.arms)
     .filter_map(|(crossing, has_road)| has_road.then_some(crossing))
     .collect()
-}
-
-/// 雙向車道的中心離道路中線的距離：扣掉兩側人行道後車行道寬的 1/4
-pub fn lane_offset(total_width: f32) -> f32 {
-    let drive_width = (total_width - SIDEWALK_WIDTH * 2.0).max(0.0);
-    drive_width * 0.25
 }

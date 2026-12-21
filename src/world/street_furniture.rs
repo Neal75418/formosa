@@ -2,7 +2,7 @@
 //!
 //! 路燈、自動販賣機、垃圾桶、電影看板、塗鴉牆、停車場
 
-use crate::world::{Building, BuildingType, StreetFurniture, StreetLight};
+use crate::world::{Building, BuildingType, RoadsideFixture, StreetFurniture, StreetLight};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
@@ -28,6 +28,7 @@ pub fn spawn_lamppost(
             StreetFurniture,
             // 路燈柱碰撞體 (半徑 0.15, 高度 5.0)
             Collider::cylinder(2.5, 0.15),
+            RoadsideFixture,
             RigidBody::Fixed,
         ))
         .with_children(|parent| {
@@ -105,6 +106,7 @@ pub fn spawn_vending_machine(
             GlobalTransform::default(),
             Visibility::default(),
             Collider::cuboid(0.4, 0.9, 0.3),
+            RoadsideFixture,
             StreetFurniture,
         ))
         .with_children(|parent| {
@@ -153,6 +155,7 @@ pub fn spawn_trash_can(
             Transform::from_translation(position + Vec3::new(0.0, 0.4, 0.0)),
             GlobalTransform::default(),
             Collider::cylinder(0.4, 0.25),
+            RoadsideFixture,
             StreetFurniture,
         ))
         .with_children(|parent| {
@@ -289,6 +292,7 @@ pub fn spawn_graffiti_wall(
             GlobalTransform::default(),
             Visibility::default(),
             Collider::cuboid(width / 2.0, height / 2.0, depth / 2.0),
+            RoadsideFixture,
         ))
         .with_children(|parent| {
             // 程序化生成塗鴉色塊

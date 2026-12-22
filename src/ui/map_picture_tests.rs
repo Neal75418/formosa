@@ -1,13 +1,15 @@
 //! 地圖底圖的測試：畫像素用合成的矩形驗方向與邊界，真實資料驗每一類東西都畫成它的顏色
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
 use super::map_picture::{
     map_picture, map_shapes, MapPicture, Shape, BUILDING, CARRIAGEWAY, GROUND, ISLAND, LANDMARK,
-    PAVING, WALKWAY,
+    PAVING, PICTURE_PX_PER_M, WALKWAY,
 };
+use super::minimap_view::MINIMAP_SCALES;
 use crate::world::{segment_rect, ximending_layout, MapBounds, MapLayout, SurfaceKind};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -376,14 +378,18 @@ fn shapes_are_listed_bottom_to_top() {
 }
 
 #[test]
-fn the_image_is_the_picture() {
+fn the_image_is_the_picture_followed_by_two_smaller_copies() {
     let layout = ximending_layout();
     let picture = map_picture(&layout);
     let expected = picture.pixels.clone();
     let image = picture.into_image();
     assert_eq!(image.width(), 1962);
     assert_eq!(image.height(), 1254);
-    assert_eq!(image.data.as_deref(), Some(expected.as_slice()));
+    // 原圖後面接縮到一半、再一半的兩層：981 × 627、490 × 313
+    assert_eq!(image.texture_descriptor.mip_level_count, 3);
+    let data = image.data.as_deref().expect("有像素");
+    assert_eq!(data.len(), (1962 * 1254 + 981 * 627 + 490 * 313) * 4);
+    assert_eq!(&data[..expected.len()], expected.as_slice());
     // 顏色是 sRGB 的值：格式標錯的話整張圖會偏亮
     assert_eq!(
         image.texture_descriptor.format,
@@ -391,4 +397,51 @@ fn the_image_is_the_picture() {
     );
     // 畫一次就不再改：只留在顯示卡上
     assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    // 縮小時在像素之間、兩層之間都內插；圖的邊緣不接到另一邊
+    let ImageSampler::Descriptor(sampler) = &image.sampler else {
+        panic!("底圖要自己指定取樣方式");
+    };
+    assert_eq!(sampler.mag_filter, ImageFilterMode::Linear);
+    assert_eq!(sampler.min_filter, ImageFilterMode::Linear);
+    assert_eq!(sampler.mipmap_filter, ImageFilterMode::Linear);
+    assert_eq!(sampler.address_mode_u, ImageAddressMode::ClampToEdge);
+    assert_eq!(sampler.address_mode_v, ImageAddressMode::ClampToEdge);
+}
+
+#[test]
+fn the_smaller_copies_are_the_picture_halved_twice() {
+    // 8 × 4 px 的圖：左半紅、右半藍，各 4 × 4
+    let bounds = MapBounds {
+        min_x: 0.0,
+        max_x: 2.0,
+        min_z: 0.0,
+        max_z: 1.0,
+    };
+    let shapes = [
+        Shape {
+            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            color: RED,
+        },
+        Shape {
+            rect: Rect::new(1.0, 0.0, 2.0, 1.0),
+            color: BLUE,
+        },
+    ];
+    let image = MapPicture::paint(&bounds, &shapes).into_image();
+    let data = image.data.as_deref().expect("有像素");
+    let (red, blue) = ([255_u8, 0, 0, 255], [0_u8, 0, 255, 255]);
+    // 第一層 4 × 2：每列兩紅兩藍；第二層 2 × 1：一紅一藍
+    let half = [red, red, blue, blue, red, red, blue, blue].concat();
+    let quarter = [red, blue].concat();
+    assert_eq!(&data[8 * 4 * 4..], [half, quarter].concat().as_slice());
+}
+
+#[test]
+fn the_smallest_copy_covers_the_farthest_minimap_scale() {
+    // 小地圖拉到最遠時，一個 UI px 橫跨幾個底圖像素；最小的那層要縮到那麼小，轉動時才不會閃
+    let picture_px_per_ui_px = PICTURE_PX_PER_M / MINIMAP_SCALES[0];
+    let image = map_picture(&ximending_layout()).into_image();
+    let smallest = 2.0_f32.powi(image.texture_descriptor.mip_level_count as i32 - 1);
+    assert_eq!(picture_px_per_ui_px, 4.0);
+    assert_eq!(smallest, picture_px_per_ui_px);
 }

@@ -4,6 +4,7 @@
 
 mod camera;
 pub mod math;
+mod mips;
 mod pool;
 mod resources;
 mod spatial_hash;
@@ -12,6 +13,7 @@ mod weather;
 
 pub use camera::*;
 pub use math::*;
+pub use mips::*;
 pub use pool::*;
 pub use resources::*;
 pub use spatial_hash::*;

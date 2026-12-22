@@ -1,4 +1,4 @@
-//! 世界座標 → 小地圖／大地圖 UI 座標的投影（全遊戲只有這一份）
+//! 世界座標 → 大地圖 UI 座標的投影，以及方向 → UI 上的旋轉（小地圖跟著玩家走，換算在 `minimap_view`）
 
 use bevy::prelude::*;
 
@@ -11,22 +11,11 @@ pub(crate) struct MapProjection {
     pub offset: Vec2,
 }
 
-/// 小地圖內容的大小（px）
-pub(crate) const MINIMAP_SIZE: Vec2 = Vec2::new(300.0, 300.0);
-
 /// 大地圖內容的大小（px）
 pub(crate) const FULLMAP_SIZE: Vec2 = Vec2::new(1200.0, 800.0);
 
-/// 小地圖每公尺最多幾 px（地圖很小時不會放得太大）
-const MINIMAP_MAX_SCALE: f32 = 0.9;
-
 /// 大地圖每公尺最多幾 px
 const FULLMAP_MAX_SCALE: f32 = 2.0;
-
-/// 小地圖：整個可活動範圍縮進 300 × 300 px、置中
-pub(crate) fn minimap_projection(bounds: &MapBounds) -> MapProjection {
-    MapProjection::fit(bounds, MINIMAP_SIZE, MINIMAP_MAX_SCALE)
-}
 
 /// 大地圖：整個可活動範圍放進 1200 × 800 px、置中
 pub(crate) fn fullmap_projection(bounds: &MapBounds) -> MapProjection {
@@ -76,25 +65,17 @@ mod tests {
         crate::world::ximending_layout().bounds
     }
 
-    fn projections() -> [MapProjection; 2] {
-        [
-            minimap_projection(&ximending()),
-            fullmap_projection(&ximending()),
-        ]
-    }
-
     #[test]
-    fn whole_map_fits_inside_both_maps() {
+    fn whole_map_fits_inside_the_full_map() {
         let b = ximending();
-        for (proj, size) in projections().into_iter().zip([MINIMAP_SIZE, FULLMAP_SIZE]) {
-            let top_left = proj.project(b.min_x, b.min_z);
-            let bottom_right = proj.project(b.max_x, b.max_z);
-            assert!(top_left.x >= 0.0 && top_left.y >= 0.0, "{top_left}");
-            assert!(
-                bottom_right.x <= size.x && bottom_right.y <= size.y,
-                "{bottom_right}"
-            );
-        }
+        let proj = fullmap_projection(&b);
+        let top_left = proj.project(b.min_x, b.min_z);
+        let bottom_right = proj.project(b.max_x, b.max_z);
+        assert!(top_left.x >= 0.0 && top_left.y >= 0.0, "{top_left}");
+        assert!(
+            bottom_right.x <= FULLMAP_SIZE.x && bottom_right.y <= FULLMAP_SIZE.y,
+            "{bottom_right}"
+        );
     }
 
     #[test]
@@ -104,9 +85,8 @@ mod tests {
             f32::midpoint(b.min_x, b.max_x),
             f32::midpoint(b.min_z, b.max_z),
         );
-        for (proj, size) in projections().into_iter().zip([MINIMAP_SIZE, FULLMAP_SIZE]) {
-            assert!(proj.project(x, z).distance(size / 2.0) < 1e-3);
-        }
+        let proj = fullmap_projection(&b);
+        assert!(proj.project(x, z).distance(FULLMAP_SIZE / 2.0) < 1e-3);
     }
 
     #[test]
@@ -151,15 +131,14 @@ mod tests {
     #[test]
     fn north_is_up() {
         // 北邊（Z 較小）要畫在南邊上方：UI 的 y 越小越上面
-        for proj in projections() {
-            assert!(proj.project(0.0, -80.0).y < proj.project(0.0, 50.0).y);
-        }
+        let proj = fullmap_projection(&ximending());
+        assert!(proj.project(0.0, -80.0).y < proj.project(0.0, 50.0).y);
     }
 
     #[test]
     fn heading_points_where_projection_moves() {
         // 往 direction 走一步，標記在 UI 上的位移方向＝預設朝上的箭頭轉 heading 之後的方向
-        let proj = minimap_projection(&ximending());
+        let proj = fullmap_projection(&ximending());
         let from = Vec3::new(20.0, 0.0, -7.0);
         for direction in [Vec3::NEG_Z, Vec3::X, Vec3::new(-3.0, 0.0, 4.0)] {
             let to = from + direction;
@@ -182,26 +161,17 @@ mod tests {
             max_z: 300.0,
         };
         assert!((fullmap_projection(&bounds).scale - 2.0).abs() < 1e-6);
-        // 100 × 100 m 放進小地圖的 300 × 300：照比例可以到 3 px/m，上限 0.9
-        let tiny = MapBounds {
-            min_x: 0.0,
-            max_x: 100.0,
-            min_z: 0.0,
-            max_z: 100.0,
-        };
-        assert!((minimap_projection(&tiny).scale - 0.9).abs() < 1e-6);
     }
 
     #[test]
     fn lengths_scale_with_projection() {
-        // 600 × 300 m 的地圖：小地圖被寬度卡在 0.5 px/m，大地圖被寬度卡在 2 px/m
+        // 600 × 300 m 的地圖：大地圖被寬度卡在 2 px/m
         let bounds = MapBounds {
             min_x: -400.0,
             max_x: 200.0,
             min_z: -200.0,
             max_z: 100.0,
         };
-        assert!((minimap_projection(&bounds).length(10.0) - 5.0).abs() < 1e-5);
         assert!((fullmap_projection(&bounds).length(10.0) - 20.0).abs() < 1e-5);
     }
 }

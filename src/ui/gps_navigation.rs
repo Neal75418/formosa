@@ -6,127 +6,145 @@ use bevy::prelude::*;
 use bevy::ui::UiTransform;
 
 use super::components::{
-    ChineseFont, GpsDirectionArrow, GpsDistanceDisplay, GpsNavigationState, GpsTurnDirection,
-    GpsTurnIndicator, MinimapContainer, MinimapGpsMarker,
+    ChineseFont, GpsDirectionArrow, GpsDistanceDisplay, GpsHud, GpsNavigationState,
+    GpsTurnDirection, GpsTurnIndicator,
 };
-use super::map_projection::{heading, minimap_projection};
+use super::constants::{GPS_HUD_TOP, MINIMAP_SIDE_RIGHT};
+use super::map_projection::heading;
 use crate::mission::{MissionManager, MissionType};
 use crate::player::Player;
 
 // ============================================================================
 // GPS 顏色常數
 // ============================================================================
-const GPS_MARKER_COLOR: Color = Color::srgba(1.0, 0.85, 0.0, 0.9); // 黃色目標點
+pub(super) const GPS_MARKER_COLOR: Color = Color::srgba(1.0, 0.85, 0.0, 0.9); // 黃色目標點
 
-/// 設置 GPS UI 元素
+/// 設置 GPS 的讀數：方向箭頭、轉彎提示、距離，掛在同一個上層底下（大地圖開著時整個隱藏）。
+/// 上層沒有大小，釘在小地圖左邊、任務文字那一行的下面；三個讀數從它的右上角往左、往下排
 pub fn setup_gps_ui(mut commands: Commands, font: Option<Res<ChineseFont>>) {
     let Some(font) = font else { return };
-
-    // 屏幕頂部的方向指示箭頭（在小地圖上方）
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(330.0),   // 小地圖下方
-                right: Val::Px(145.0), // 居中於小地圖
-                width: Val::Px(40.0),
-                height: Val::Px(40.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
+                top: Val::Px(GPS_HUD_TOP),
+                right: Val::Px(MINIMAP_SIDE_RIGHT),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-            BorderRadius::all(Val::Px(20.0)),
-            Visibility::Hidden,
-            GpsDirectionArrow,
-            Name::new("GPS_DirectionArrow"),
+            GpsHud,
+            Name::new("GPS_Hud"),
         ))
-        .with_children(|parent| {
-            // 箭頭符號 ▲
-            parent.spawn((
-                Text::new("▲"),
-                TextFont {
-                    font: font.font.clone(),
-                    font_size: 24.0,
-                    ..default()
-                },
-                TextColor(GPS_MARKER_COLOR),
-            ));
+        .with_children(|hud| {
+            spawn_direction_arrow(hud, &font.font);
+            spawn_turn_indicator(hud, &font.font);
+            spawn_distance_display(hud, &font.font);
         });
+}
 
-    // 轉彎提示（在方向箭頭旁邊）
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(330.0),
-                right: Val::Px(85.0), // 方向箭頭左側
-                width: Val::Px(50.0),
-                height: Val::Px(40.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                flex_direction: FlexDirection::Column,
+/// 方向指示箭頭（轉彎提示的左邊）
+fn spawn_direction_arrow(hud: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+    hud.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(0.0),
+            right: Val::Px(60.0),
+            width: Val::Px(40.0),
+            height: Val::Px(40.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+        BorderRadius::all(Val::Px(20.0)),
+        Visibility::Hidden,
+        GpsDirectionArrow,
+        Name::new("GPS_DirectionArrow"),
+    ))
+    .with_children(|parent| {
+        parent.spawn((
+            Text::new("▲"),
+            TextFont {
+                font: font.clone(),
+                font_size: 24.0,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-            BorderRadius::all(Val::Px(6.0)),
-            Visibility::Hidden,
-            GpsTurnIndicator,
-            Name::new("GPS_TurnIndicator"),
-        ))
-        .with_children(|parent| {
-            // 轉彎方向符號
-            parent.spawn((
-                Text::new("↑"),
-                TextFont {
-                    font: font.font.clone(),
-                    font_size: 18.0,
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
-            // 距離文字
-            parent.spawn((
-                Text::new(""),
-                TextFont {
-                    font: font.font.clone(),
-                    font_size: 10.0,
-                    ..default()
-                },
-                TextColor(Color::srgba(0.8, 0.8, 0.8, 0.8)),
-            ));
-        });
+            TextColor(GPS_MARKER_COLOR),
+        ));
+    });
+}
 
-    // 距離顯示（在方向箭頭下方）
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(375.0),
-                right: Val::Px(120.0),
-                width: Val::Px(90.0),
-                height: Val::Px(24.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
+/// 轉彎提示（最右邊）：上面是方向符號，下面是文字
+fn spawn_turn_indicator(hud: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+    hud.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(0.0),
+            right: Val::Px(0.0),
+            width: Val::Px(50.0),
+            height: Val::Px(40.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+        BorderRadius::all(Val::Px(6.0)),
+        Visibility::Hidden,
+        GpsTurnIndicator,
+        Name::new("GPS_TurnIndicator"),
+    ))
+    .with_children(|parent| {
+        parent.spawn((
+            Text::new("↑"),
+            TextFont {
+                font: font.clone(),
+                font_size: 18.0,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-            BorderRadius::all(Val::Px(4.0)),
-            Visibility::Hidden,
-            GpsDistanceDisplay,
-            Name::new("GPS_DistanceDisplay"),
-        ))
-        .with_children(|parent| {
-            parent.spawn((
-                Text::new("0 m"),
-                TextFont {
-                    font: font.font.clone(),
-                    font_size: 14.0,
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
-        });
+            TextColor(Color::WHITE),
+        ));
+        parent.spawn((
+            Text::new(""),
+            TextFont {
+                font: font.clone(),
+                font_size: 10.0,
+                ..default()
+            },
+            TextColor(Color::srgba(0.8, 0.8, 0.8, 0.8)),
+        ));
+    });
+}
+
+/// 距離顯示（方向箭頭與轉彎提示的下方）
+fn spawn_distance_display(hud: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+    hud.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(45.0),
+            right: Val::Px(0.0),
+            width: Val::Px(90.0),
+            height: Val::Px(24.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+        BorderRadius::all(Val::Px(4.0)),
+        Visibility::Hidden,
+        GpsDistanceDisplay,
+        Name::new("GPS_DistanceDisplay"),
+    ))
+    .with_children(|parent| {
+        parent.spawn((
+            Text::new("0 m"),
+            TextFont {
+                font: font.clone(),
+                font_size: 14.0,
+                ..default()
+            },
+            TextColor(Color::WHITE),
+        ));
+    });
 }
 
 /// 目的地在玩家面向的哪一側：順時針角度，範圍 (−π, π]（正的在右、負的在左）
@@ -203,8 +221,9 @@ pub fn update_gps_navigation(
 
     // 計算方向角度並更新箭頭
     let angle = calculate_gps_direction_angle(facing, to_dest);
+    // 讀數顯示時跟著上層：大地圖開著、上層隱藏時也不畫
     for (mut vis, mut ui_transform) in &mut arrow_query {
-        *vis = Visibility::Visible;
+        *vis = Visibility::Inherited;
         ui_transform.rotation = Rot2::radians(angle);
     }
 
@@ -221,7 +240,7 @@ pub fn update_gps_navigation(
     // 更新距離顯示
     let distance_str = format_gps_distance(distance_xz);
     for (mut vis, children) in &mut distance_query {
-        *vis = Visibility::Visible;
+        *vis = Visibility::Inherited;
         for child in children {
             let Ok(mut text) = text_query.get_mut(*child) else {
                 continue;
@@ -229,101 +248,6 @@ pub fn update_gps_navigation(
             (**text).clone_from(&distance_str);
         }
     }
-}
-
-/// 更新小地圖上的 GPS 目標標記
-/// 優化：只在目標變化時重建標記，避免每幀 despawn/spawn 造成抖動
-pub fn update_minimap_gps_marker(
-    mut commands: Commands,
-    gps: Res<GpsNavigationState>,
-    bounds: Res<crate::world::MapBounds>,
-    minimap_query: Query<Entity, With<MinimapContainer>>,
-    mut marker_query: Query<(Entity, &mut Node, &mut Visibility), With<MinimapGpsMarker>>,
-) {
-    // 如果 GPS 未啟用或無目標，隱藏現有標記
-    if !gps.active || gps.destination.is_none() {
-        for (_, _, mut vis) in &mut marker_query {
-            *vis = Visibility::Hidden;
-        }
-        return;
-    }
-
-    let Some(destination) = gps.destination else {
-        return;
-    };
-
-    // 將世界座標轉換為小地圖座標
-    let p = minimap_projection(&bounds).project(destination.x, destination.z);
-    let minimap_x = p.x.clamp(5.0, 295.0);
-    let minimap_y = p.y.clamp(5.0, 295.0);
-
-    // 收集現有標記
-    let markers: Vec<_> = marker_query.iter_mut().collect();
-
-    // 如果標記已存在，只更新位置和可見性（避免每幀重建）；
-    // 可見性跟著小地圖：大地圖開著、小地圖隱藏時標記也不畫
-    if markers.len() >= 2 {
-        let mut iter = markers.into_iter();
-        // 外圈脈衝（第一個標記）
-        if let Some((_, mut node, mut vis)) = iter.next() {
-            node.left = Val::Px(minimap_x - 8.0);
-            node.top = Val::Px(minimap_y - 8.0);
-            *vis = Visibility::Inherited;
-        }
-        // 核心點（第二個標記）
-        if let Some((_, mut node, mut vis)) = iter.next() {
-            node.left = Val::Px(minimap_x - 4.0);
-            node.top = Val::Px(minimap_y - 4.0);
-            *vis = Visibility::Inherited;
-        }
-        return;
-    }
-
-    // 標記不存在，需要創建（只在首次或標記被清理後）
-    // 先清理可能的殘留
-    for (entity, _, _) in marker_query.iter() {
-        commands.entity(entity).despawn();
-    }
-
-    // 找到小地圖容器
-    let Ok(minimap_entity) = minimap_query.single() else {
-        return;
-    };
-
-    // 在小地圖上生成目標標記（黃色圓點 + 脈衝效果）
-    commands.entity(minimap_entity).with_children(|parent| {
-        // 外圈脈衝
-        parent.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(minimap_x - 8.0),
-                top: Val::Px(minimap_y - 8.0),
-                width: Val::Px(16.0),
-                height: Val::Px(16.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(1.0, 0.85, 0.0, 0.3)),
-            BorderRadius::all(Val::Px(8.0)),
-            Visibility::Inherited,
-            MinimapGpsMarker,
-        ));
-
-        // 核心點
-        parent.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(minimap_x - 4.0),
-                top: Val::Px(minimap_y - 4.0),
-                width: Val::Px(8.0),
-                height: Val::Px(8.0),
-                ..default()
-            },
-            BackgroundColor(GPS_MARKER_COLOR),
-            BorderRadius::all(Val::Px(4.0)),
-            Visibility::Inherited,
-            MinimapGpsMarker,
-        ));
-    });
 }
 
 /// 根據任務類型設置 GPS 目標
@@ -401,7 +325,7 @@ pub fn update_gps_turn_indicator(
             continue;
         }
 
-        *vis = Visibility::Visible;
+        *vis = Visibility::Inherited;
         let mut child_iter = children.iter();
 
         // 更新方向符號
@@ -429,7 +353,6 @@ impl Plugin for GpsNavigationPlugin {
                 Update,
                 (
                     update_gps_navigation,
-                    update_minimap_gps_marker,
                     gps_mission_integration,
                     update_gps_turn_indicator.after(update_gps_navigation),
                 )
@@ -526,7 +449,7 @@ mod tests {
         let (visibility, angle, turn) = gps_after_update(facing_north, Vec3::new(0.0, 0.0, -100.0));
         assert_eq!(
             (visibility, turn),
-            (Visibility::Visible, GpsTurnDirection::Straight)
+            (Visibility::Inherited, GpsTurnDirection::Straight)
         );
         assert!(angle.abs() < 1e-3, "目的地在正前方 angle={angle}");
         let (_, angle, turn) = gps_after_update(facing_north, Vec3::new(100.0, 0.0, 0.0));

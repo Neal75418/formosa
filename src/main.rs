@@ -78,6 +78,8 @@ fn main() {
         app.add_plugins(bevy_brp_extras::BrpExtrasPlugin);
         // 存檔改寫到暫存目錄，背景執行的遊戲不會蓋掉玩家的存檔（SavePlugin 用 init_resource，不會覆蓋）
         app.insert_resource(save::SaveManager::for_remote_testing());
+        // BRP 沒有滑鼠方法：用 [ 和 ] 把鏡頭往左、往右各轉 15°
+        app.add_systems(Update, turn_camera_for_remote_testing);
     }
 
     app
@@ -151,4 +153,19 @@ fn main() {
                 .run_if(in_state(core::AppState::InGame)),
         )
         .run();
+}
+
+/// 遙控測試用：`[` 把鏡頭往左轉 15°，`]` 往右轉 15°（BRP 送得了按鍵、送不了滑鼠）
+#[cfg(all(debug_assertions, feature = "brp"))]
+fn turn_camera_for_remote_testing(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut camera_settings: ResMut<core::CameraSettings>,
+) {
+    let step = 15.0_f32.to_radians();
+    if keyboard.just_pressed(KeyCode::BracketLeft) {
+        camera_settings.yaw += step;
+    }
+    if keyboard.just_pressed(KeyCode::BracketRight) {
+        camera_settings.yaw -= step;
+    }
 }

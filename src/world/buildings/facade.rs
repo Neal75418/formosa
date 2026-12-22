@@ -190,24 +190,6 @@ impl FromWorld for FacadeTextures {
 /// 貼圖的 mip 層數：256 → 128 → … → 1
 const FACADE_MIP_LEVELS: u32 = FACADE_TEXTURE_SIZE.trailing_zeros() + 1;
 
-/// 把 size×size 的 RGBA8 縮成一半（每 2×2 個像素取平均）
-fn downsample_rgba(src: &[u8], size: u32) -> Vec<u8> {
-    let half = size / 2;
-    let mut out = Vec::with_capacity((half * half * 4) as usize);
-    for y in 0..half {
-        for x in 0..half {
-            for c in 0..4 {
-                let at = |dx: u32, dy: u32| {
-                    u32::from(src[(((2 * y + dy) * size + 2 * x + dx) * 4 + c) as usize])
-                };
-                let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
-                out.push(((sum + 2) / 4) as u8);
-            }
-        }
-    }
-    out
-}
-
 /// 原圖接上所有縮小層。Bevy 不會在執行期自動產生 mip，
 /// 沒有的話遠處、斜看的牆面在鏡頭移動時會閃爍、出現摩爾紋
 fn with_mip_chain(base: &[u8]) -> Vec<u8> {
@@ -215,7 +197,7 @@ fn with_mip_chain(base: &[u8]) -> Vec<u8> {
     let mut level = base.to_vec();
     let mut size = FACADE_TEXTURE_SIZE;
     while size > 1 {
-        level = downsample_rgba(&level, size);
+        level = crate::core::halve_rgba(&level, size, size);
         size /= 2;
         all.extend_from_slice(&level);
     }
@@ -523,38 +505,6 @@ mod tests {
             assert_eq!(desc.address_mode_u, bevy::image::ImageAddressMode::Repeat);
             assert_eq!(desc.address_mode_v, bevy::image::ImageAddressMode::Repeat);
         }
-    }
-
-    #[test]
-    fn downsample_averages_two_by_two_blocks() {
-        // 2×2：黑、白、黑、白 → 1×1 的灰
-        let src = [
-            0, 0, 0, 255, 255, 255, 255, 255, //
-            0, 0, 0, 255, 255, 255, 255, 255,
-        ];
-        assert_eq!(downsample_rgba(&src, 2), vec![128, 128, 128, 255]);
-    }
-
-    #[test]
-    fn downsample_keeps_quadrants_in_place() {
-        // 4×4 的四個象限各一色 → 2×2 每格對應原本的象限（抓列寬、x／y 對調之類的索引錯誤）
-        const RED: [u8; 4] = [255, 0, 0, 255];
-        const GREEN: [u8; 4] = [0, 255, 0, 255];
-        const BLUE: [u8; 4] = [0, 0, 255, 255];
-        const WHITE: [u8; 4] = [255, 255, 255, 255];
-        let mut src = Vec::new();
-        for y in 0..4 {
-            for x in 0..4 {
-                let color = match (x < 2, y < 2) {
-                    (true, true) => RED,
-                    (false, true) => GREEN,
-                    (true, false) => BLUE,
-                    (false, false) => WHITE,
-                };
-                src.extend_from_slice(&color);
-            }
-        }
-        assert_eq!(downsample_rgba(&src, 4), [RED, GREEN, BLUE, WHITE].concat());
     }
 
     #[test]

@@ -147,37 +147,37 @@ pub(super) fn spawn_key_hint(
         });
 }
 
-/// 生成方位標示
-pub(super) fn spawn_compass_marker(
-    parent: &mut ChildSpawnerCommands,
+/// 生成方位標示，回傳它的實體（要再加元件的呼叫端用）
+pub(super) fn spawn_compass_marker<'a>(
+    parent: &'a mut ChildSpawnerCommands,
     text: &str,
     font: &Handle<Font>,
     font_size: f32,
     color: Color,
     bg_size: f32,
     position: (Val, Val, Val, Val), // Top, Bottom, Left, Right
-) {
+) -> EntityCommands<'a> {
     let (top, bottom, left, right) = position;
-    parent
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top,
-                bottom,
-                left,
-                right,
-                width: Val::Px(bg_size),
-                height: Val::Px(bg_size),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(COMPASS_BG),
-            BorderRadius::all(Val::Px(bg_size / 2.0)),
-        ))
-        .with_children(|bg| {
-            spawn_text_child(bg, text, font_size, color, font);
-        });
+    let mut marker = parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top,
+            bottom,
+            left,
+            right,
+            width: Val::Px(bg_size),
+            height: Val::Px(bg_size),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(COMPASS_BG),
+        BorderRadius::all(Val::Px(bg_size / 2.0)),
+    ));
+    marker.with_children(|bg| {
+        spawn_text_child(bg, text, font_size, color, font);
+    });
+    marker
 }
 
 /// 生成全螢幕覆蓋層（初始隱藏，用於暫停選單/大地圖）
@@ -217,12 +217,15 @@ pub fn setup_ui(
     chinese_font: Res<ChineseFont>,
     layout: Res<crate::world::MapLayout>,
     mut images: ResMut<Assets<Image>>,
+    mut minimap_materials: ResMut<Assets<super::minimap_material::MinimapMaterial>>,
 ) {
     let font = chinese_font.font.clone();
     let picture = images.add(super::map_picture::map_picture(&layout).into_image());
+    let minimap =
+        super::minimap::setup_minimap_view(&mut minimap_materials, &layout.bounds, picture.clone());
 
     super::setup_hud::setup_player_status_hud(&mut commands, &font);
-    super::setup_map::setup_minimap_hud(&mut commands, &font, &layout);
+    super::setup_map::setup_minimap_hud(&mut commands, &font, &layout, minimap);
     super::setup_hud::setup_info_displays(&mut commands, &font);
     super::setup_hud::setup_control_hints(&mut commands, &font);
     super::setup_hud::setup_radio_display(&mut commands, &font);

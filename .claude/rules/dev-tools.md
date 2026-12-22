@@ -52,8 +52,8 @@ app.init_resource::<DebugState>()
 ## UI 位置慣例
 
 - **左上角**：Debug 資訊（FPS、座標等）
-- **右上角**：小地圖（避免放置其他 UI）
-- **中下**：通緝等級、武器、血量
+- **右上角**：小地圖（避免放置其他 UI）；通緝星、任務文字、GPS 的方向箭頭／轉彎提示／距離排在它左邊，由上往下各一列（位置常數在 `ui/constants.rs`）
+- **左下**：血量、護甲、操作提示；**右下**：武器
 
 ## 整合注意事項
 
@@ -78,6 +78,7 @@ app.init_resource::<DebugState>()
 - 用 `world.insert_components` 改玩家 `Transform` 傳送後，曾觀察到 Space 不跳、Shift+W 不動（同一輪不傳送時 Space 會跳；原因沒查）；走向跟鏡頭 yaw、不跟玩家 rotation，用 BRP 設面向不會改變走向。位置相關的行為讓角色自己走過去再測
 - 結束：`brp_extras/shutdown`
 - 0.17 版只有 send_keys／screenshot／shutdown／set_window_title，沒有滑鼠方法（README 列的 click_mouse 等是新版才有）
+- 轉鏡頭：`cargo brp` 下送 `BracketLeft`（`[`）往左轉 15°、`BracketRight`（`]`）往右轉 15°（`main.rs` 的 `turn_camera_for_remote_testing`）；按一次轉一次，要多轉就分次送
 - 存檔寫到 `$TMPDIR/IslandRampage-brp/saves`；一般模式每 300 秒自動存到 `dirs::data_dir()/IslandRampage/saves/autosave.json`
 - 比對前後畫面：玩家每次都從 (5, 0.7, -5) 出生、鏡頭相同；牆色與外型依店名固定，但夜間哪些窗戶亮（`BuildingWindow.lit_roll`）每次啟動隨機
 - 指定時段：`WorldTime`／`WeatherState` 沒有 Reflect，BRP 改不到 → 暫改 `WorldTime::default()` 的 `hour`，截完改回

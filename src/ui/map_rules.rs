@@ -32,6 +32,7 @@ pub(super) fn built_world_with(configure: impl FnOnce(&mut App)) -> App {
     app.init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<Image>()
+        .init_asset::<super::minimap_material::MinimapMaterial>()
         .init_resource::<crate::world::FacadeTextures>()
         .insert_resource(crate::vehicle::SignalSeed(1))
         // 遊戲建 HUD 的那個啟動系統（小地圖、大地圖都在裡面）；字型給預設 handle 就好

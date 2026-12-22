@@ -220,7 +220,7 @@ pub(super) fn setup_player_status_hud(commands: &mut Commands, font: &Handle<Fon
         }); // 結束外發光層
 }
 
-/// 設置小地圖下方的時間、金錢、任務資訊顯示
+/// 設置小地圖下方的時間、金錢，與小地圖左邊的任務資訊
 pub(super) fn setup_info_displays(commands: &mut Commands, font: &Handle<Font>) {
     // === 小地圖下方：時間（帶背景）===
     commands
@@ -276,7 +276,7 @@ pub(super) fn setup_info_displays(commands: &mut Commands, font: &Handle<Font>) 
             ));
         });
 
-    // === 任務資訊（小地圖下方） ===
+    // === 任務資訊（小地圖左邊，通緝星那一列的下面） ===
     commands.spawn((
         Text::new(""),
         TextFont {
@@ -287,8 +287,8 @@ pub(super) fn setup_info_displays(commands: &mut Commands, font: &Handle<Font>) 
         TextColor(Color::srgb(0.9, 0.8, 0.2)),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(190.0),
-            right: Val::Px(10.0),
+            top: Val::Px(MISSION_INFO_TOP),
+            right: Val::Px(MINIMAP_SIDE_RIGHT),
             ..default()
         },
         MissionInfo,

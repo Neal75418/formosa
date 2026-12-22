@@ -10,9 +10,24 @@ pub struct MinimapFrame;
 #[derive(Component)]
 pub struct MinimapContainer;
 
+/// 小地圖上顯示底圖的節點（材質是 `MinimapMaterial`）
+#[derive(Component)]
+pub struct MinimapPictureNode;
+
 /// 小地圖玩家標記
 #[derive(Component)]
 pub struct MinimapPlayerMarker;
+
+/// 小地圖上指北的「N」
+#[derive(Component)]
+pub struct MinimapNorthMarker;
+
+/// 小地圖上的一個地標名
+#[derive(Component)]
+pub struct MinimapLandmarkName {
+    /// 地標中心在世界的哪裡（x 是世界 X、y 是世界 Z）
+    pub at: Vec2,
+}
 
 /// 大地圖容器
 #[derive(Component)]
@@ -149,6 +164,10 @@ impl GpsTurnDirection {
         }
     }
 }
+
+/// GPS 讀數（方向箭頭、轉彎提示、距離）共同的上層；大地圖開著時整個隱藏
+#[derive(Component)]
+pub struct GpsHud;
 
 /// GPS 轉彎提示 UI
 #[derive(Component)]

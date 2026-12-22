@@ -17,6 +17,9 @@ mod loading_screen;
 mod map_picture;
 mod map_projection;
 mod minimap;
+mod minimap_markers;
+mod minimap_material;
+mod minimap_view;
 mod mod_shop;
 mod notification;
 mod pause_menu;
@@ -51,11 +54,18 @@ mod map_rules_buildings;
 #[cfg(test)]
 mod map_rules_traffic;
 #[cfg(test)]
+mod minimap_layout_tests;
+#[cfg(test)]
+mod minimap_tests;
+#[cfg(test)]
+mod minimap_view_tests;
+#[cfg(test)]
 mod phone_tests;
 #[cfg(test)]
 mod tests;
 
 pub use components::*;
+pub use constants::{MINIMAP_SIDE_RIGHT, WANTED_STARS_TOP};
 pub use damage_indicator::*;
 pub use init::*;
 pub use notification::*;

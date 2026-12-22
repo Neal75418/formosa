@@ -339,10 +339,25 @@ pub const PANEL_BORDER_GRAY: Color = Color::srgba(0.3, 0.3, 0.35, 0.4);
 
 /// 小地圖內容區域尺寸
 pub const MINIMAP_CONTENT_SIZE: f32 = 300.0;
-/// 小地圖邊框尺寸（含邊距）
-pub const MINIMAP_FRAME_SIZE: f32 = 308.0;
-/// 小地圖外層容器尺寸
-pub const MINIMAP_OUTER_SIZE: f32 = 316.0;
+/// 小地圖內容區的圓角
+pub const MINIMAP_CONTENT_RADIUS: f32 = 6.0;
+/// 小地圖主邊框的內距、邊框寬
+pub const MINIMAP_FRAME_PADDING: f32 = 2.0;
+pub const MINIMAP_FRAME_BORDER: f32 = 2.0;
+/// 小地圖主邊框的尺寸：扣掉內距與邊框剛好是內容區（小了，排版面時內容區會被壓窄）
+pub const MINIMAP_FRAME_SIZE: f32 =
+    MINIMAP_CONTENT_SIZE + 2.0 * (MINIMAP_FRAME_PADDING + MINIMAP_FRAME_BORDER);
+/// 小地圖最外層發光框的內距
+pub const MINIMAP_GLOW_PADDING: f32 = 4.0;
+/// 小地圖外層容器尺寸：扣掉內距剛好是主邊框
+pub const MINIMAP_OUTER_SIZE: f32 = MINIMAP_FRAME_SIZE + 2.0 * MINIMAP_GLOW_PADDING;
+
+/// 小地圖左邊那一欄（由上往下：通緝星、任務文字、GPS 讀數）的右緣離畫面右邊多遠
+pub const MINIMAP_SIDE_RIGHT: f32 = MINIMAP_OUTER_SIZE + 20.0;
+/// 那一欄的三列各自離畫面上緣多遠
+pub const WANTED_STARS_TOP: f32 = 14.0;
+pub const MISSION_INFO_TOP: f32 = 50.0;
+pub const GPS_HUD_TOP: f32 = 76.0;
 
 /// 全屏地圖寬度
 pub const FULLMAP_WIDTH: f32 = 1200.0;

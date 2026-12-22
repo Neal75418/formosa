@@ -11,7 +11,8 @@ use bevy::prelude::*;
 pub struct UiState {
     pub paused: bool,
     pub show_full_map: bool,
-    pub minimap_zoom: f32,       // 小地圖縮放倍率 (0.5 ~ 2.0)
+    /// 小地圖用第幾個比例（`MINIMAP_SCALES` 的索引）
+    pub minimap_scale: usize,
     pub show_delivery_app: bool, // 是否顯示外送 App
     pub show_weapon_wheel: bool, // 是否顯示武器輪盤
     pub show_save_slots: bool,   // 是否顯示存檔槽 UI
@@ -23,7 +24,7 @@ impl Default for UiState {
         Self {
             paused: false,
             show_full_map: false,
-            minimap_zoom: 1.0,
+            minimap_scale: crate::ui::minimap_view::DEFAULT_MINIMAP_SCALE,
             show_delivery_app: false,
             show_weapon_wheel: false,
             show_save_slots: false,

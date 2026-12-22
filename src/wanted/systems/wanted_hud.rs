@@ -11,13 +11,25 @@ use super::super::events::*;
 // HUD 輔助函數
 // ============================================================================
 
+/// 一顆星平常的邊長（px）
+const STAR_SIZE: f32 = 24.0;
+/// 亮著的星忽大忽小的幅度（倍率）
+const STAR_PULSE: f32 = 0.1;
+/// 剛亮起來閃的那半秒，一開始多放大的倍率
+const STAR_FLASH: f32 = 0.2;
+/// 一顆星最大的邊長
+const STAR_MAX_SIZE: f32 = STAR_SIZE * (1.0 + STAR_PULSE + STAR_FLASH);
+
+/// 五顆星排成一列，放在小地圖左邊那一欄的最上面
 fn create_wanted_hud(commands: &mut Commands, wanted_stars: u8) {
     let hud_entity = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(20.0),
-                top: Val::Px(100.0),
+                right: Val::Px(crate::ui::MINIMAP_SIDE_RIGHT),
+                top: Val::Px(crate::ui::WANTED_STARS_TOP),
+                // 留最大那顆星的高度：星忽大忽小時這一列佔的高度不變
+                height: Val::Px(STAR_MAX_SIZE),
                 flex_direction: FlexDirection::Row,
                 column_gap: Val::Px(5.0),
                 ..default()
@@ -41,8 +53,8 @@ fn create_wanted_hud(commands: &mut Commands, wanted_stars: u8) {
         let star_entity = commands
             .spawn((
                 Node {
-                    width: Val::Px(24.0),
-                    height: Val::Px(24.0),
+                    width: Val::Px(STAR_SIZE),
+                    height: Val::Px(STAR_SIZE),
                     ..default()
                 },
                 BackgroundColor(initial_color),
@@ -85,9 +97,9 @@ fn calc_star_color(star: &WantedStar, wanted: &WantedLevel, time: f32) -> Color 
 
 fn calc_star_scale(star: &WantedStar, wanted: &WantedLevel, time: f32) -> f32 {
     if star.index < wanted.stars {
-        let pulse = (time * 2.0 + star.scale_phase).sin() * 0.1;
+        let pulse = (time * 2.0 + star.scale_phase).sin() * STAR_PULSE;
         let flash_scale = if star.flash_timer > 0.0 {
-            0.2 * (star.flash_timer / 0.5)
+            STAR_FLASH * (star.flash_timer / 0.5)
         } else {
             0.0
         };
@@ -137,9 +149,8 @@ pub fn update_wanted_hud(
         let color = calc_star_color(&star, &wanted, t);
         let scale = calc_star_scale(&star, &wanted, t);
 
-        let base_size = 24.0;
-        node.width = Val::Px(base_size * scale);
-        node.height = Val::Px(base_size * scale);
+        node.width = Val::Px(STAR_SIZE * scale);
+        node.height = Val::Px(STAR_SIZE * scale);
 
         commands.entity(entity).insert(BackgroundColor(color));
     }

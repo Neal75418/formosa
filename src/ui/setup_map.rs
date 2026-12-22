@@ -3,29 +3,33 @@
 use bevy::prelude::*;
 
 use super::components::{
-    FullMapContainer, FullMapPlayerMarker, MinimapContainer, MinimapFrame, MinimapPlayerGlow,
-    MinimapPlayerMarker, MinimapScanLine,
+    FullMapContainer, FullMapPlayerMarker, MinimapContainer, MinimapFrame, MinimapPictureNode,
+    MinimapPlayerGlow, MinimapPlayerMarker, MinimapScanLine,
 };
 #[allow(clippy::wildcard_imports)]
 use super::constants::*;
 use super::fullmap_content::spawn_fullmap_content;
 use super::map_picture::{ui_color, BUILDING, CARRIAGEWAY, ISLAND, LANDMARK, PAVING, WALKWAY};
-use super::map_projection::{fullmap_projection, minimap_projection, MapProjection};
-use super::minimap::spawn_minimap_layer;
+use super::map_projection::{fullmap_projection, MapProjection};
+use super::minimap_markers::{
+    spawn_minimap_gps_markers, spawn_minimap_landmark_names, spawn_minimap_north_marker,
+};
+use super::minimap_material::MinimapMaterial;
+use super::minimap_view::MINIMAP_SIZE;
 use super::systems::{spawn_compass_marker, spawn_full_screen_overlay};
 use crate::world::MapLayout;
 
 /// 大地圖上顯示的地圖資料來源標註
 pub(super) const MAP_DATA_CREDIT: &str = "地圖資料 © OpenStreetMap contributors";
 
-/// 玩家標記的初始位置：投影世界原點，再減標記的半寬、半高（對齊容器中心）
+/// 大地圖玩家標記的初始位置：投影世界原點，再減標記的半寬、半高（對齊容器中心）
 fn marker_origin(proj: MapProjection, size: Vec2) -> Vec2 {
     proj.project(0.0, 0.0) - size / 2.0
 }
 
-/// 生成小地圖玩家標記（圓形+箭頭指針）
-fn spawn_minimap_player_marker(parent: &mut ChildSpawnerCommands, proj: MapProjection) {
-    let origin = marker_origin(proj, MINIMAP_MARKER_SIZE);
+/// 生成小地圖玩家標記（圓形+箭頭指針）：固定在正中間，地圖在它底下捲動
+fn spawn_minimap_player_marker(parent: &mut ChildSpawnerCommands) {
+    let origin = (MINIMAP_SIZE - MINIMAP_MARKER_SIZE) / 2.0;
     parent
         .spawn((
             Node {
@@ -307,61 +311,6 @@ fn spawn_fullmap_legend_and_hints(parent: &mut ChildSpawnerCommands, font: &Hand
     ));
 }
 
-fn spawn_minimap_decorations(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    // 左上角高光
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(0.0),
-            left: Val::Px(0.0),
-            width: Val::Px(60.0),
-            height: Val::Px(60.0),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.2, 0.3, 0.2, 0.15)),
-        BorderRadius::top_left(Val::Px(6.0)),
-    ));
-    // 右上角高光
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(0.0),
-            right: Val::Px(0.0),
-            width: Val::Px(60.0),
-            height: Val::Px(60.0),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.2, 0.3, 0.2, 0.1)),
-        BorderRadius::top_right(Val::Px(6.0)),
-    ));
-
-    // 標題（帶背景）
-    parent
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(4.0),
-                left: Val::Px(4.0),
-                padding: UiRect::new(Val::Px(6.0), Val::Px(6.0), Val::Px(2.0), Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-            BorderRadius::all(Val::Px(4.0)),
-            GlobalTransform::default(), // B0004: Text 子實體需要 GlobalTransform
-        ))
-        .with_children(|title_bg| {
-            title_bg.spawn((
-                Text::new("西門町"),
-                TextFont {
-                    font_size: 10.0,
-                    font: font.clone(),
-                    ..default()
-                },
-                TextColor(Color::srgba(0.8, 0.95, 0.8, 0.9)),
-            ));
-        });
-}
-
 /// 生成小地圖掃描線效果（模擬雷達感）
 #[allow(clippy::cast_precision_loss)]
 fn spawn_minimap_scan_effects(parent: &mut ChildSpawnerCommands) {
@@ -384,7 +333,12 @@ fn spawn_minimap_scan_effects(parent: &mut ChildSpawnerCommands) {
 // 分區設置函數
 // ============================================================================
 /// 設置右上角小地圖（GTA 風格多層邊框）
-pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, layout: &MapLayout) {
+pub(super) fn setup_minimap_hud(
+    commands: &mut Commands,
+    font: &Handle<Font>,
+    layout: &MapLayout,
+    material: Handle<MinimapMaterial>,
+) {
     // 外層發光框
     commands
         .spawn((
@@ -392,9 +346,9 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
                 position_type: PositionType::Absolute,
                 top: Val::Px(10.0),
                 right: Val::Px(10.0),
-                width: Val::Px(MINIMAP_OUTER_SIZE), // 300 + 8*2 邊框
+                width: Val::Px(MINIMAP_OUTER_SIZE),
                 height: Val::Px(MINIMAP_OUTER_SIZE),
-                padding: UiRect::all(Val::Px(4.0)),
+                padding: UiRect::all(Val::Px(MINIMAP_GLOW_PADDING)),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -410,8 +364,8 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
                 Node {
                     width: Val::Px(MINIMAP_FRAME_SIZE),
                     height: Val::Px(MINIMAP_FRAME_SIZE),
-                    padding: UiRect::all(Val::Px(3.0)),
-                    border: UiRect::all(Val::Px(2.0)),
+                    padding: UiRect::all(Val::Px(MINIMAP_FRAME_PADDING)),
+                    border: UiRect::all(Val::Px(MINIMAP_FRAME_BORDER)),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
@@ -432,19 +386,28 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
                             ..default()
                         },
                         BackgroundColor(MINIMAP_BG),
-                        BorderRadius::all(Val::Px(6.0)),
+                        BorderRadius::all(Val::Px(MINIMAP_CONTENT_RADIUS)),
                         GlobalTransform::default(), // B0004: 子實體需要 GlobalTransform
                         MinimapContainer,
                     ))
                     .with_children(|parent| {
-                        // 裝飾（角落高光 + 標題）
-                        spawn_minimap_decorations(parent, font);
-
-                        // === 地圖內容層 ===
-                        let mw_fac = 0.7;
-
-                        let proj = minimap_projection(&layout.bounds);
-                        spawn_minimap_layer(parent, proj, mw_fac, font, layout);
+                        // 地圖內容：一個鋪滿的節點，由材質取樣底圖。
+                        // 底圖不透明、同一層裡先生成的畫在下面，所以它要第一個生成。
+                        // 內容區的裁切只裁矩形：圓角交給 shader，照這個節點的圓角半徑裁
+                        parent.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            MaterialNode(material),
+                            BorderRadius::all(Val::Px(MINIMAP_CONTENT_RADIUS)),
+                            MinimapPictureNode,
+                        ));
+                        spawn_minimap_landmark_names(parent, font, layout);
 
                         // === 雷達掃描線（GTA 風格）===
                         parent.spawn((
@@ -460,34 +423,10 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
                             MinimapScanLine,
                         ));
 
-                        // 玩家標記（圓形+箭頭指針）
-                        spawn_minimap_player_marker(parent, proj);
-
-                        // === 方位標示（帶圓角背景）===
-                        for (label, color, position) in [
-                            (
-                                "N",
-                                COMPASS_NORTH,
-                                (Val::Px(6.0), Val::Auto, Val::Px(140.0), Val::Auto),
-                            ),
-                            (
-                                "S",
-                                Color::WHITE,
-                                (Val::Auto, Val::Px(6.0), Val::Px(140.0), Val::Auto),
-                            ),
-                            (
-                                "E",
-                                Color::WHITE,
-                                (Val::Px(140.0), Val::Auto, Val::Auto, Val::Px(6.0)),
-                            ),
-                            (
-                                "W",
-                                Color::WHITE,
-                                (Val::Px(140.0), Val::Auto, Val::Px(6.0), Val::Auto),
-                            ),
-                        ] {
-                            spawn_compass_marker(parent, label, font, 13.0, color, 20.0, position);
-                        }
+                        // 標記由下往上：GPS 目的地、玩家、指北
+                        spawn_minimap_gps_markers(parent);
+                        spawn_minimap_player_marker(parent);
+                        spawn_minimap_north_marker(parent, font);
 
                         // 掃描線效果
                         spawn_minimap_scan_effects(parent);
@@ -651,18 +590,11 @@ mod tests {
     }
 
     /// 生成標記，回傳 (容器的寬高, 白色主圓的中心)
-    fn marker_geometry(spawn: fn(&mut ChildSpawnerCommands, MapProjection)) -> (Vec2, Vec2) {
-        // 標記的形狀和投影無關，隨便給一個
-        let proj = MapProjection {
-            scale: 1.0,
-            offset: Vec2::new(150.0, 150.0),
-        };
+    fn marker_geometry(spawn: fn(&mut ChildSpawnerCommands)) -> (Vec2, Vec2) {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_systems(Startup, move |mut commands: Commands| {
-                commands
-                    .spawn(Node::default())
-                    .with_children(|parent| spawn(parent, proj));
+                commands.spawn(Node::default()).with_children(spawn);
             });
         app.update();
         let world = app.world_mut();
@@ -690,9 +622,17 @@ mod tests {
     #[test]
     fn marker_rotates_about_the_player_dot() {
         // UiTransform 繞節點中心轉：白色主圓要在容器正中央，箭頭轉的時候圓點才會留在玩家位置
+        // 大地圖標記的形狀和投影無關，隨便給一個
+        let on_full_map = |parent: &mut ChildSpawnerCommands| {
+            let proj = MapProjection {
+                scale: 1.0,
+                offset: Vec2::new(150.0, 150.0),
+            };
+            spawn_fullmap_player_marker(parent, proj);
+        };
         for spawn in [
-            spawn_minimap_player_marker as fn(&mut ChildSpawnerCommands, MapProjection),
-            spawn_fullmap_player_marker,
+            spawn_minimap_player_marker as fn(&mut ChildSpawnerCommands),
+            on_full_map,
         ] {
             let (size, dot) = marker_geometry(spawn);
             assert_eq!(dot, size / 2.0, "容器 {size}，主圓中心 {dot}");

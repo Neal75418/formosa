@@ -1,15 +1,21 @@
-//! 地圖底圖：開場把地圖資料畫成一張圖，大地圖顯示它
+//! 地圖底圖：開場把地圖資料畫成一張圖，大地圖和小地圖都顯示它
 //!
 //! 北在上、東在右，和 [`MapProjection`](super::map_projection::MapProjection) 一致
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use crate::core::halve_rgba;
 use crate::world::{MapBounds, MapLayout, SurfaceKind};
 
 /// 底圖每公尺幾個像素。大地圖每公尺 2 px，一個 UI px 是兩個實體 px 的螢幕上剛好一比一
 pub(crate) const PICTURE_PX_PER_M: f32 = 4.0;
+
+/// 貼圖一共幾層：原圖，加上縮到 1/2、1/4 的兩層。
+/// 小地圖拉到最遠時一個 UI px 橫跨 4 個底圖像素，只有原圖的話地圖一轉就閃
+const PICTURE_LEVELS: u32 = 3;
 
 /// 底圖上的一種顏色（sRGB）
 pub(crate) type Rgb = [u8; 3];
@@ -121,19 +127,33 @@ impl MapPicture {
         [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]]
     }
 
-    /// 包成貼圖
+    /// 包成貼圖：原圖後面接上縮小的幾層
     pub(crate) fn into_image(self) -> Image {
-        Image::new(
+        let size = self.size;
+        // Image::new 要求資料剛好一層，建好後再把縮小層接上去
+        let mut image = Image::new(
             Extent3d {
-                width: self.size.x,
-                height: self.size.y,
+                width: size.x,
+                height: size.y,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
             self.pixels,
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::RENDER_WORLD,
-        )
+        );
+        let data = image.data.get_or_insert_default();
+        let (mut level_start, mut level_size) = (0, size);
+        for _ in 1..PICTURE_LEVELS {
+            let smaller = halve_rgba(&data[level_start..], level_size.x, level_size.y);
+            level_start = data.len();
+            level_size /= 2;
+            data.extend_from_slice(&smaller);
+        }
+        image.texture_descriptor.mip_level_count = PICTURE_LEVELS;
+        // 像素之間、兩層之間都內插；圖的邊緣不接到另一邊（預設值）
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+        image
     }
 }
 

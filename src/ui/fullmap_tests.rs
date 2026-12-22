@@ -4,20 +4,21 @@ use bevy::camera::visibility::VisibilityPlugin;
 use bevy::prelude::*;
 
 use super::components::{
-    FullMapContainer, FullMapPlayerMarker, GpsNavigationState, MapPictureNode, MinimapContainer,
-    MinimapFrame, MinimapGpsMarker, UiState,
+    FullMapContainer, FullMapPlayerMarker, GpsDirectionArrow, GpsDistanceDisplay, GpsHud,
+    GpsNavigationState, GpsTurnIndicator, MapPictureNode, MinimapContainer, MinimapFrame,
+    MinimapGpsMarker, UiState,
 };
-use super::gps_navigation::update_minimap_gps_marker;
+use super::gps_navigation::{setup_gps_ui, update_gps_navigation, update_gps_turn_indicator};
 use super::map_picture::{Rgb, BUILDING, CARRIAGEWAY, ISLAND, LANDMARK, PAVING, WALKWAY};
 use super::map_rules::{built_world, built_world_with, layout_of};
-use super::minimap::toggle_map;
+use super::minimap::{toggle_map, MinimapPlugin};
 use crate::world::{segment_rect, MapLayout};
 
 /// 大地圖內容的大小（px）與比例（每公尺幾 px）
 const FRAME: Vec2 = Vec2::new(1200.0, 800.0);
 const SCALE: f32 = 2.0;
 
-fn px(v: Val) -> f32 {
+pub(super) fn px(v: Val) -> f32 {
     match v {
         Val::Px(p) => p,
         other => panic!("預期 px，實際 {other:?}"),
@@ -25,7 +26,7 @@ fn px(v: Val) -> f32 {
 }
 
 /// entity 是不是在 root 底下（含它自己）
-fn is_under(world: &World, mut entity: Entity, root: Entity) -> bool {
+pub(super) fn is_under(world: &World, mut entity: Entity, root: Entity) -> bool {
     loop {
         if entity == root {
             return true;
@@ -347,14 +348,16 @@ fn opening_the_full_map_hides_the_minimap() {
     assert!(!app.world().resource::<UiState>().show_full_map);
 }
 
-/// 遊戲的 HUD，加上算「實際看不看得到」的系統、開關大地圖與畫 GPS 標記的系統
+/// 遊戲的 HUD，加上算「實際看不看得到」的系統與遊戲的小地圖外掛（開關大地圖、畫 GPS 標記都由它註冊）
 fn hud_with_map_toggle() -> App {
     built_world_with(|app| {
         app.add_plugins(VisibilityPlugin)
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<UiState>()
             .init_resource::<GpsNavigationState>()
-            .add_systems(Update, (update_minimap_gps_marker, toggle_map));
+            // UiMaterialPlugin 載入內建的 shader；不開視窗時沒有人先註冊這個資產型別
+            .init_asset::<Shader>()
+            .add_plugins(MinimapPlugin);
     })
 }
 
@@ -424,23 +427,99 @@ fn gps_markers_go_away_when_navigation_ends_and_come_back_with_the_next() {
 }
 
 #[test]
-fn gps_markers_made_while_the_full_map_is_open_do_not_show() {
+fn gps_markers_do_not_show_when_navigation_starts_under_the_full_map() {
     let mut app = hud_with_map_toggle();
     app.update();
     press_map_key(&mut app);
     assert_eq!(shown_on_minimap(&mut app), (0, 0));
 
-    // 大地圖開著時才開始導航：標記在這一幀生出來
+    // 大地圖開著時才開始導航
     start_navigation(&mut app);
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .clear();
     app.update();
-    let world = app.world_mut();
-    let markers = world
-        .query_filtered::<(), With<MinimapGpsMarker>>()
-        .iter(world)
-        .count();
-    assert_eq!(markers, 2);
     assert_eq!(shown_on_minimap(&mut app), (0, 0));
+
+    // 關掉大地圖就看得到
+    press_map_key(&mut app);
+    assert_eq!(shown_on_minimap(&mut app).1, 2);
+}
+
+/// 畫面上實際看得到的 GPS 讀數（方向箭頭、轉彎提示、距離）有幾個
+fn gps_readouts_shown(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&InheritedVisibility, Or<(
+            With<GpsDirectionArrow>,
+            With<GpsTurnIndicator>,
+            With<GpsDistanceDisplay>,
+        )>>()
+        .iter(world)
+        .filter(|visibility| visibility.get())
+        .count()
+}
+
+#[test]
+fn the_gps_readouts_hide_while_the_full_map_is_open() {
+    let mut app = built_world_with(|app| {
+        app.add_plugins(VisibilityPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<UiState>()
+            .init_resource::<GpsNavigationState>()
+            .add_systems(Startup, setup_gps_ui)
+            .add_systems(
+                Update,
+                (toggle_map, update_gps_navigation, update_gps_turn_indicator),
+            );
+    });
+    // 三個讀數掛在同一個上層底下
+    let world = app.world_mut();
+    let hud = world
+        .query_filtered::<Entity, With<GpsHud>>()
+        .single(world)
+        .expect("GPS 讀數有一個共同的上層");
+    assert!(world.get::<ChildOf>(hud).is_none());
+    let readouts: Vec<Entity> = world
+        .query_filtered::<Entity, Or<(
+            With<GpsDirectionArrow>,
+            With<GpsTurnIndicator>,
+            With<GpsDistanceDisplay>,
+        )>>()
+        .iter(world)
+        .collect();
+    assert_eq!(readouts.len(), 3);
+    for readout in readouts {
+        assert_eq!(
+            world.get::<ChildOf>(readout).map(ChildOf::parent),
+            Some(hud)
+        );
+    }
+
+    // 沒在導航：都不顯示
+    assert_eq!(gps_readouts_shown(&mut app), 0);
+    // 導航到離玩家很遠的地方（不會馬上抵達）
+    let mut gps = app.world_mut().resource_mut::<GpsNavigationState>();
+    gps.active = true;
+    gps.destination = Some(Vec3::new(-250.0, 0.0, -100.0));
+    app.update();
+    assert_eq!(gps_readouts_shown(&mut app), 3);
+
+    press_map_key(&mut app);
+    assert_eq!(gps_readouts_shown(&mut app), 0);
+    // 大地圖開著的期間導航照常更新，也不會把讀數叫回來
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    app.update();
+    assert_eq!(gps_readouts_shown(&mut app), 0);
+    assert!(
+        app.world()
+            .resource::<GpsNavigationState>()
+            .distance_to_target
+            > 5.0
+    );
+
+    press_map_key(&mut app);
+    assert_eq!(gps_readouts_shown(&mut app), 3);
 }

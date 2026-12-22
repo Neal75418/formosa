@@ -10,7 +10,10 @@ pub(super) fn pair(a: &str, b: &str) -> (String, String) {
 }
 
 pub(super) fn layout_of(osm: &OsmFile) -> MapLayout {
-    MapLayout::from_files(osm, &test_own()).unwrap_or_else(|e| panic!("{e:?}"))
+    // 路線和號誌無關，改了單行方向之後也不一定走得通
+    let mut own = test_own();
+    own.npc_routes.clear();
+    MapLayout::from_files(osm, &own).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 /// 中心在 (x, z) 的號誌點
@@ -561,8 +564,8 @@ fn distance_to_stop_runs_along_the_heading_and_turns_negative_past_the_line() {
 }
 
 #[test]
-fn covers_checks_the_across_coordinate_against_every_span_with_slack() {
-    // 南北向的路橫向是 X、東西向是 Z；放寬 1 m 後兩段是 1～6 與 7～10
+fn covers_checks_the_across_coordinate_against_every_span() {
+    // 南北向的路橫向是 X、東西向是 Z；兩段是 2～5 與 8～9
     for heading in Side::ALL {
         let a = approach_heading(heading);
         let at = |across: f32| match heading {
@@ -570,72 +573,15 @@ fn covers_checks_the_across_coordinate_against_every_span_with_slack() {
             Side::West | Side::East => Vec2::new(50.0, across),
         };
         for (across, covered) in [
-            (0.9, false),
-            (1.0, true),
-            (3.5, true),
-            (6.0, true),
+            (1.9, false),
+            (2.0, true),
+            (5.0, true),
             (6.5, false),
-            (7.0, true),
-            (10.0, true),
-            (10.1, false),
+            (8.0, true),
+            (9.0, true),
+            (9.1, false),
         ] {
-            assert_eq!(
-                a.covers(at(across), 1.0),
-                covered,
-                "{heading:?} 橫向 {across}"
-            );
+            assert_eq!(a.covers(at(across)), covered, "{heading:?} 橫向 {across}");
         }
-        // 不放寬時只認停止線本身的範圍
-        assert!(!a.covers(at(1.5), 0.0), "{heading:?}");
-        assert!(a.covers(at(2.0), 0.0), "{heading:?}");
-    }
-}
-
-#[test]
-fn road_covers_every_direction_on_the_same_axis_but_not_the_cross_road() {
-    // 南北向的雙向路：往北的在 x 2～5、8～9，往南的在 x −4～0；交會的往東的在 z 2～5、8～9。
-    // 放寬 1 m 後南北向整條路是 −5～6 與 7～10
-    let mut south = approach_heading(Side::South);
-    south.stop_spans = vec![(-4.0, 0.0)];
-    let site = SignalSite {
-        kind: SignalKind::Junction,
-        center: Vec2::ZERO,
-        all_red: [1.0, 1.0],
-        approaches: vec![
-            approach_heading(Side::North),
-            south,
-            approach_heading(Side::East),
-        ],
-        zebras: Vec::new(),
-        gaps: Vec::new(),
-    };
-    for heading in [Side::North, Side::South] {
-        for (x, covered) in [
-            (-5.1, false),
-            (-4.9, true),
-            (1.0, true),
-            (6.5, false),
-            (9.5, true),
-            (10.1, false),
-        ] {
-            assert_eq!(
-                site.road_covers(heading, Vec2::new(x, 3.0), 1.0),
-                covered,
-                "{heading:?} x {x}"
-            );
-        }
-    }
-    // 東西向只看往東的那一條：x 落在南北向的路上不算，看的是 z
-    for (heading, p, covered) in [
-        (Side::East, Vec2::new(-4.5, -3.0), false),
-        (Side::West, Vec2::new(-4.5, -3.0), false),
-        (Side::East, Vec2::new(-30.0, 3.0), true),
-        (Side::West, Vec2::new(-30.0, 8.5), true),
-    ] {
-        assert_eq!(
-            site.road_covers(heading, p, 1.0),
-            covered,
-            "{heading:?} {p}"
-        );
     }
 }

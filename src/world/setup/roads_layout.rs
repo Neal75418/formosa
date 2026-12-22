@@ -4,7 +4,9 @@ use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamp
 use bevy::prelude::*;
 
 use crate::world::constants::{PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT};
-use crate::world::roads::{spawn_lane_markings, world_tiled_plane, ArcadeFloor, MarkingMaterials};
+use crate::world::roads::{
+    spawn_lane_arrows, spawn_lane_markings, world_tiled_plane, ArcadeFloor, MarkingMaterials,
+};
 use crate::world::{MapLayout, PlacedBuilding, SurfaceKind};
 
 /// 柏油每幾公尺鋪一張貼圖
@@ -30,7 +32,7 @@ struct SurfaceLook {
     tile: f32,
 }
 
-/// 道路材質與路面、標線、徒步廣場生成
+/// 道路材質與路面、標線、轉向箭頭、徒步廣場生成
 pub(super) fn setup_roads(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
@@ -118,7 +120,16 @@ pub(super) fn setup_roads(
         ));
     }
 
-    // 標線是純色，不受光照影響（夜裡也看得到）
+    setup_markings(commands, meshes, materials, layout);
+}
+
+/// 標線與轉向箭頭：純色，不受光照影響（夜裡也看得到）
+fn setup_markings(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    layout: &MapLayout,
+) {
     let marking_materials = MarkingMaterials {
         white: materials.add(StandardMaterial {
             base_color: Color::srgb(0.85, 0.85, 0.82),
@@ -137,6 +148,13 @@ pub(super) fn setup_roads(
         &marking_materials,
         ROAD_Y,
         &layout.lane_markings(),
+    );
+    spawn_lane_arrows(
+        commands,
+        meshes,
+        &marking_materials.white,
+        ROAD_Y,
+        &layout.lanes.arrows(),
     );
 }
 
@@ -160,8 +178,8 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_asset::<Image>()
-            .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
-            .insert_resource(crate::world::ximending_layout());
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
+        crate::world::install_map(&mut app);
         app.world_mut()
             .run_system_once(
                 |mut commands: Commands,

@@ -87,9 +87,9 @@ pub enum StreetFurnitureType {
 #[derive(Component)]
 pub struct StreetFurniture;
 
-/// 路邊固定的東西（路燈、販賣機、垃圾桶、塗鴉牆、霓虹招牌）：NPC 車的避障射線不看它們
+/// 擺在車道上、NPC 車要當成障礙的東西（路障）
 #[derive(Component)]
-pub struct RoadsideFixture;
+pub struct TrafficObstacle;
 
 /// 霓虹燈招牌
 #[derive(Component)]

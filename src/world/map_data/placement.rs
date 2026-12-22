@@ -46,6 +46,16 @@ impl Side {
         }
     }
 
+    /// 方位的名字（錯誤訊息用）
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Side::North => "北",
+            Side::South => "南",
+            Side::West => "西",
+            Side::East => "東",
+        }
+    }
+
     /// 正面在本地 +Z 的東西要朝這一面，繞 Y 軸轉的角度
     pub fn yaw(self) -> f32 {
         let out = self.outward();

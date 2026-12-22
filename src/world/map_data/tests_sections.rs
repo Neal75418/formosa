@@ -119,7 +119,10 @@ fn listed_bands_follow_the_data_and_each_carriageway_drives_on_the_right() {
 fn listed_bands_on_a_one_way_segment_all_follow_it() {
     let mut osm = test_osm();
     osm.roads[1].oneway = Some(OneWay::Decreasing);
-    let layout = MapLayout::from_files(&osm, &divided_east_road()).expect("讀得進來");
+    // 測試地圖的路線往東路的另一個方向開
+    let mut own = divided_east_road();
+    own.npc_routes.clear();
+    let layout = MapLayout::from_files(&osm, &own).expect("讀得進來");
     let dirs: Vec<Flow> = section_of(&layout, "東路")
         .bands
         .iter()
@@ -170,40 +173,45 @@ fn two_way_lanes_split_at_the_middle_and_keep_right() {
     );
 }
 
-#[test]
-fn lane_centres_count_from_the_curb_and_only_in_one_direction_on_a_two_way_road() {
-    let east = section_of(&test_layout(), "東路");
-    assert_eq!(east.lane_center(-1), Some(45.5));
-    assert_eq!(east.lane_center(-2), Some(48.5));
-    assert_eq!(east.lane_center(-3), None, "西半邊只有兩線往南");
-    assert_eq!(east.lane_center(1), Some(54.5));
-    assert_eq!(east.lane_center(2), Some(51.5));
-    assert_eq!(east.lane_center(3), None);
-    assert_eq!(east.lane_center(0), None);
+/// 每一線車道的（中心, 方向）
+fn lane_centres(section: &Section) -> Vec<(f32, OneWay)> {
+    section
+        .lanes()
+        .iter()
+        .map(|l| (l.center(), l.dir))
+        .collect()
 }
 
 #[test]
-fn lane_centres_on_a_one_way_road_count_across_the_whole_carriageway() {
-    // 西路單行（車行道 -54～-46，8 ÷ 3.25 ≈ 2 線各 4 m）：從哪一側都數得到兩線
+fn a_one_way_road_has_lanes_across_the_whole_carriageway() {
+    // 西路單行（車行道 -54～-46，8 ÷ 3.25 ≈ 2 線各 4 m）：兩線同方向
+    use OneWay::Decreasing;
     let mut osm = test_osm();
-    osm.roads[0].oneway = Some(OneWay::Decreasing);
-    let layout = MapLayout::from_files(&osm, &test_own()).expect("讀得進來");
-    let west = section_of(&layout, "西路");
-    assert_eq!(west.lane_center(-1), Some(-52.0));
-    assert_eq!(west.lane_center(-2), Some(-48.0));
-    assert_eq!(west.lane_center(2), Some(-52.0));
-    assert_eq!(west.lane_center(3), None);
+    osm.roads[0].oneway = Some(Decreasing);
+    let mut own = test_own();
+    own.npc_routes.clear();
+    let layout = MapLayout::from_files(&osm, &own).expect("讀得進來");
+    assert_eq!(
+        lane_centres(&section_of(&layout, "西路")),
+        [(-52.0, Decreasing), (-48.0, Decreasing)]
+    );
 }
 
 #[test]
-fn lane_centres_on_listed_bands_skip_the_islands() {
+fn lanes_on_listed_bands_skip_the_islands() {
     // 西側車行道 43～49.5 兩線（各 3.25）、東側 50.5～57 兩線
+    use OneWay::{Decreasing, Increasing};
     let layout = MapLayout::from_files(&test_osm(), &divided_east_road()).expect("讀得進來");
     let east = section_of(&layout, "東路");
-    assert_eq!(east.lane_center(-1), Some(44.625));
-    assert_eq!(east.lane_center(-2), Some(47.875));
-    assert_eq!(east.lane_center(-3), None);
-    assert_eq!(east.lane_center(1), Some(55.375));
+    assert_eq!(
+        lane_centres(&east),
+        [
+            (44.625, Increasing),
+            (47.875, Increasing),
+            (52.125, Decreasing),
+            (55.375, Decreasing),
+        ]
+    );
     assert_eq!(east.carriageway_span(), Some((43.0, 57.0)));
 }
 
@@ -211,7 +219,6 @@ fn lane_centres_on_listed_bands_skip_the_islands() {
 fn a_paved_section_has_no_lanes() {
     let paved = section_of(&test_layout(), "中街");
     assert_eq!(paved.lanes(), []);
-    assert_eq!(paved.lane_center(-1), None);
     assert_eq!(paved.carriageway_span(), None);
 }
 

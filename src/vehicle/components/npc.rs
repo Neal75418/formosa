@@ -1,58 +1,39 @@
 //! NPC 車輛相關組件
 
 use bevy::prelude::*;
-use std::sync::Arc;
 
-/// NPC 車輛行為狀態
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NpcState {
-    Cruising,  // 巡航（直走）
-    Braking,   // 煞車（前方有障礙）
-    Stopped,   // 停止
-    Reversing, // 倒車（太近或卡住）
-    /// 在停止線前停著或正在停：distance 是這一幀車頭到停止線上游邊的距離（滑過上游邊時是負的）
-    WaitingAtLight {
-        distance: f32,
-    },
-}
+use crate::vehicle::Track;
 
-/// 黃燈、紅燈時對一條停止線的決定
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignalChoice {
-    Stop,
-    Go,
-}
-
-/// 記住的決定：對第 site 個號誌點（`SignalNetwork::sites` 的索引）第 approach 個方向的停止線。
-/// 要過的開過這條線之前不改（避障中作廢）、要停的變綠燈之前不改
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignalDecision {
-    pub site: usize,
-    pub approach: usize,
-    pub choice: SignalChoice,
-}
-
-/// NPC 車輛標記組件
-#[derive(Component)]
+/// NPC 車：沿車道網開。`npc_vehicle_ai` 每幀決定加速度與轉向，`npc_vehicle_motion_system` 照著移動
+#[derive(Component, Debug, Clone)]
 pub struct NpcVehicle {
-    pub state: NpcState,
-    pub check_timer: Timer,
-    pub waypoints: Arc<Vec<Vec3>>, // 預定行駛路線（Arc 共享，避免每次 spawn 複製）
-    pub current_wp_index: usize,   // 當前目標點索引
-    pub stuck_timer: f32,          // 卡住計時器
-    /// 對管著自己的停止線記住的決定；沒有停止線管著、綠燈，或避障中作廢了「要過」時是 None
-    pub signal: Option<SignalDecision>,
+    /// 現在沿著哪裡開
+    pub track: Track,
+    /// 照哪一條路線開（`MapLayout::routes` 的索引）；None 是哪裡走得通就往哪裡
+    pub route: Option<usize>,
+    /// 決定要停的那一條停止線（號誌點、方向的索引）：車頭滑過線一點時仍然管著車，綠燈才放掉
+    pub held_line: Option<(usize, usize)>,
+    /// 停在什麼東西後面、停了幾秒；前面的號誌還沒綠的時間不算
+    pub blocked: Option<(Entity, f32)>,
+    /// 和這幾台 NPC 車互相擋住，輪到自己先走：不理會它們，每一台直到不擋路或動起來
+    pub going_past: Vec<Entity>,
+    /// 這一幀的加速度（m/s²，煞車是負的）
+    pub accel: f32,
+    /// 這一幀的轉向角速度（rad/s，往右是正的）
+    pub yaw_rate: f32,
 }
 
-impl Default for NpcVehicle {
-    fn default() -> Self {
+impl NpcVehicle {
+    /// 在第 strip 條車道段上、照第 route 條路線開
+    pub fn new(strip: usize, route: Option<usize>) -> Self {
         Self {
-            state: NpcState::Cruising,
-            check_timer: Timer::from_seconds(0.2, TimerMode::Repeating),
-            waypoints: Arc::new(vec![]),
-            current_wp_index: 0,
-            stuck_timer: 0.0,
-            signal: None,
+            track: Track::Strip(strip),
+            route,
+            held_line: None,
+            blocked: None,
+            going_past: Vec::new(),
+            accel: 0.0,
+            yaw_rate: 0.0,
         }
     }
 }

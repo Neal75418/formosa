@@ -172,16 +172,33 @@ impl VehicleDynamicsModifiers {
     }
 }
 
+/// 油門踩到底的加速度（m/s²），不含氮氣：油門輸入是幾成，加速度就是它的幾成
+pub(super) fn full_throttle_accel(
+    vehicle: &Vehicle,
+    power_band: &VehiclePowerBand,
+    physics: &crate::vehicle::config::VehiclePhysicsConfig,
+    modifiers: &VehicleDynamicsModifiers,
+    effective_traction: f32,
+) -> f32 {
+    calculate_acceleration_force(vehicle, power_band, physics)
+        * modifiers.accel
+        * effective_traction
+}
+
 fn handle_acceleration(
     vehicle: &mut Vehicle,
     input: &mut VehicleInput,
     frame: &VehiclePhysicsFrame,
 ) {
     let accel_mult = frame.modifiers.nitro.max(1.0);
-    let accel_force = calculate_acceleration_force(vehicle, frame.power_band, frame.config)
-        * frame.modifiers.accel;
-    let effective_accel =
-        accel_force * accel_mult * input.throttle_input * frame.effective_traction;
+    let full = full_throttle_accel(
+        vehicle,
+        frame.power_band,
+        frame.config,
+        frame.modifiers,
+        frame.effective_traction,
+    );
+    let effective_accel = full * accel_mult * input.throttle_input;
 
     // Wheel spin logic
     let slip_threshold = if frame.effective_traction < frame.config.normal_traction_threshold {

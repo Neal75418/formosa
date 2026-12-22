@@ -47,11 +47,9 @@ pub(super) const TEST_OWN: &str = r#"(
         (street: "南街", sidewalk: Some(4.0)),
     ],
     npc_routes: [
-        (name: "環", corners: [
-            (ns: "西路", ns_lane: 1, ew: "北街", ew_lane: 1),
-            (ns: "東路", ns_lane: -1, ew: "北街", ew_lane: 1),
-            (ns: "東路", ns_lane: -1, ew: "南街", ew_lane: -1),
-            (ns: "西路", ns_lane: 1, ew: "南街", ew_lane: -1),
+        (name: "環", start: (street: "西路", heading: North), turns: [
+            (at: "北街", turn: Right), (at: "東路", turn: Right),
+            (at: "南街", turn: Right), (at: "西路", turn: Right),
         ]),
     ],
     landmarks: [

@@ -4,11 +4,14 @@
 
 use std::collections::HashMap;
 
-use bevy::mesh::VertexAttributeValues;
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
 use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS};
-use super::map_data::{Marking, MarkingColor, RoadAxis, Zebra, ZEBRA_DEPTH, ZEBRA_STRIPE_WIDTH};
+use super::map_data::{
+    ArrowKind, LaneArrow, Marking, MarkingColor, RoadAxis, Zebra, ZEBRA_DEPTH, ZEBRA_STRIPE_WIDTH,
+};
 
 /// 標記：騎樓底下的地磚（從立面線鋪到一樓的牆，和人行道同一個材質）
 #[derive(Component)]
@@ -73,6 +76,53 @@ pub fn spawn_lane_markings(
                 road_y + LANE_LINE_TOP - MARKING_THICKNESS / 2.0,
                 centre.y,
             ),
+        ));
+    }
+}
+
+/// 標記：車道上的轉向箭頭
+#[derive(Component)]
+pub struct LaneArrowMark;
+
+/// 箭頭的 `Mesh`：平的一片，原點在尾端中央，指向 −Z、右手邊是 +X
+fn arrow_mesh(kind: ArrowKind) -> Mesh {
+    let positions: Vec<[f32; 3]> = kind
+        .triangles()
+        .iter()
+        .flatten()
+        .map(|p| [p.x, 0.0, -p.y])
+        .collect();
+    let count = positions.len();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
+}
+
+/// 生成轉向箭頭：和車道標線的頂面一樣高；同一種箭頭共用一個 mesh，靠旋轉擺出四個方向
+pub fn spawn_lane_arrows(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<StandardMaterial>,
+    road_y: f32,
+    arrows: &[LaneArrow],
+) {
+    let mut shared: HashMap<ArrowKind, Handle<Mesh>> = HashMap::new();
+    for arrow in arrows {
+        let mesh = shared
+            .entry(arrow.kind)
+            .or_insert_with(|| meshes.add(arrow_mesh(arrow.kind)))
+            .clone();
+        let tail = arrow.place(Vec2::ZERO);
+        let forward = arrow.heading.outward();
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(tail.x, road_y + LANE_LINE_TOP, tail.y)
+                .looking_to(Vec3::new(forward.x, 0.0, forward.y), Vec3::Y),
+            LaneArrowMark,
         ));
     }
 }

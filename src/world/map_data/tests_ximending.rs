@@ -172,42 +172,6 @@ fn zhonghua_road_has_side_roads_islands_and_a_central_median() {
 }
 
 #[test]
-fn every_route_corner_sits_on_a_lane_centre_of_both_streets() {
-    // 轉角落在兩條路各自某一線車道的中心（看轉角附近的路段，不經過解析路線的程式）。
-    // 停在交叉路立面線上的路段也算：沿路方向放寬 40 m，比最寬的中華路的半寬多一點
-    let reach = 40.0;
-    let layout = ximending_layout();
-    let on_lane_centre = |axis: RoadAxis, along: f32, across: f32| {
-        layout
-            .segments
-            .iter()
-            .zip(&layout.sections)
-            .filter(|(seg, _)| {
-                seg.axis == axis
-                    && seg.kind == RoadKind::Asphalt
-                    && seg.from - reach <= along
-                    && along <= seg.to + reach
-            })
-            .flat_map(|(_, section)| section.lanes())
-            .any(|lane| close(lane.center(), across))
-    };
-    for route in &layout.routes {
-        for (k, p) in route.points.iter().enumerate() {
-            assert!(
-                on_lane_centre(RoadAxis::NorthSouth, p.z, p.x),
-                "{} 轉角 #{k} {p} 的 x 不在南北向那條路的車道中心",
-                route.name
-            );
-            assert!(
-                on_lane_centre(RoadAxis::EastWest, p.x, p.z),
-                "{} 轉角 #{k} {p} 的 z 不在東西向那條路的車道中心",
-                route.name
-            );
-        }
-    }
-}
-
-#[test]
 fn road_segments_end_exactly_on_the_curb_of_the_street_they_meet() {
     // 武昌街徒步段：康定路東緣（−289.7 + 7.75）到中華路西緣（102.8 − 39.25）；
     // 東段從中華路東緣起。端點和路緣差 0.05 m 的話，遊戲會判成兩條路沒接上
@@ -339,48 +303,79 @@ fn landmarks_face_their_streets() {
 }
 
 #[test]
-fn the_east_loop_follows_the_one_way_streets() {
-    // 漢口街往東 → 中華路往南 → 成都路往西 → 昆明街往北。昆明街、漢口街走從路緣數來第二線，
-    // 中華路、成都路走最外面那一線：
-    // 昆明街車行道 −151.95+1.5～−139.45−1.5 分 3 線，東側第二線 −145.7；
-    // 漢口街車行道 −152.9～−141.9 分 3 線，南側第二線 −147.4；中華路西側車道 80.8～87.3 分 2 線，第一線 82.425；
-    // 成都路在中華路口是東段（雙向每個方向一線，北半邊 64.85～69.6）、在昆明街口是西段（單行 3 線，64.85～74.35）
+fn npc_routes_run_around_the_streets_they_name() {
+    // 沿車道網走一圈：依序開到哪條路、往哪個方向；每一截都走得通，最後回到起點那一截
     let layout = ximending_layout();
-    let points = &layout.route("東環").points;
-    let expected = [
-        Vec3::new(-145.7, 0.0, -147.4),
-        Vec3::new(82.425, 0.0, -147.4),
-        Vec3::new(82.425, 0.0, 67.225),
-        Vec3::new(-145.7, 0.0, 66.433_33),
+    let lanes = &layout.lanes;
+    let expected: [(&str, &[(&str, Side)]); 5] = [
+        (
+            "東環",
+            &[
+                ("漢口街", Side::East),
+                ("中華路", Side::South),
+                ("成都路", Side::West),
+                ("昆明街", Side::North),
+            ],
+        ),
+        (
+            "西環",
+            &[
+                ("漢口街", Side::East),
+                ("西寧南路", Side::South),
+                ("成都路", Side::West),
+                ("康定路", Side::North),
+            ],
+        ),
+        (
+            "中華路",
+            &[("中華路", Side::North), ("中華路", Side::South)],
+        ),
+        (
+            "峨嵋環",
+            &[
+                ("西寧南路", Side::South),
+                ("成都路", Side::West),
+                ("康定路", Side::North),
+                ("峨嵋街", Side::East),
+            ],
+        ),
+        (
+            "內環",
+            &[
+                ("昆明街", Side::North),
+                ("漢口街", Side::East),
+                ("西寧南路", Side::South),
+                ("成都路", Side::West),
+            ],
+        ),
     ];
-    assert_eq!(points.len(), 4);
-    for (point, want) in points.iter().zip(expected) {
-        assert!(point.distance(want) < 1e-3, "{point} ≠ {want}");
-    }
-}
-
-#[test]
-fn npc_routes_stay_on_carriageways_and_turn_only_at_corners() {
-    let layout = ximending_layout();
-    for route in &layout.routes {
-        let n = route.points.len();
-        for (i, point) in route.points.iter().enumerate() {
-            let here = segments_at(&layout, Vec2::new(point.x, point.z));
-            assert!(
-                here.iter().any(|seg| seg.kind == RoadKind::Asphalt),
-                "{} 的第 {i} 點 {point} 不在車行道上",
-                route.name
-            );
-            // 每一段都沿著一條路直走：橫向只能差 1 m 以內。同一條路的車道數在路段接頭改變時
-            // （成都路在 x 35.6 由雙向一線變成單行三線），最外面那一線的位置會差一點
-            let next = route.points[(i + 1) % n];
-            let (dx, dz) = ((point.x - next.x).abs(), (point.z - next.z).abs());
-            assert!(
-                dx.min(dz) < 1.0 && dx.max(dz) > 10.0,
-                "{} 的第 {i} 段 {point} → {next} 不是沿著一條路直走",
-                route.name
-            );
+    assert_eq!(layout.routes.len(), expected.len());
+    for (name, streets) in expected {
+        let route = layout.route(name);
+        let mut visited = Vec::new();
+        let mut here = route.start;
+        for _ in 0..40 {
+            let turn = route.turn_at(here).expect("這一截在路線上");
+            let link = lanes
+                .abreast(here)
+                .filter_map(|i| lanes.next_link(i, Some(turn)))
+                .map(|l| &lanes.links[l])
+                .find(|l| l.turn == turn && l.marked)
+                .expect("有一線做得到");
+            assert!(lanes.strips[here].open, "{name}");
+            here = link.to;
+            if turn != Turn::Straight {
+                let strip = &lanes.strips[here];
+                visited.push((
+                    layout.segments[strip.segment].street.as_str(),
+                    strip.heading,
+                ));
+            }
+            if lanes.abreast(here).any(|i| i == route.start) {
+                break;
+            }
         }
+        assert_eq!(visited, streets, "{name}");
     }
 }
 

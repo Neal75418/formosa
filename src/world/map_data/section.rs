@@ -120,27 +120,12 @@ impl Band {
 
 impl Section {
     /// 每一線車道，由 lo 到 hi
+    #[cfg(test)]
     pub fn lanes(&self) -> Vec<Lane> {
         self.bands
             .iter()
             .flat_map(|band| band.lanes(self.axis))
             .collect()
-    }
-
-    /// 從某一側的路緣數來第 |n| 線的中心：負的從 lo 側（西或北）數、正的從 hi 側（東或南）數。
-    /// 只數得到和最外面那一線同方向的車道：單行的路是整條，雙向的路是那一個方向。數不到時回傳 None
-    pub fn lane_center(&self, n: i32) -> Option<f32> {
-        let mut lanes = self.lanes();
-        if n > 0 {
-            lanes.reverse();
-        }
-        let first = lanes.first()?.dir;
-        let k = usize::try_from(n.unsigned_abs()).ok()?.checked_sub(1)?;
-        lanes
-            .iter()
-            .take_while(|lane| lane.dir == first)
-            .nth(k)
-            .map(Lane::center)
     }
 
     /// 最外面兩塊車行道的外緣（lo 側, hi 側）；沒有車行道時是 None

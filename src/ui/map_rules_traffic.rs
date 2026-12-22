@@ -1,12 +1,12 @@
 //! 新西門町的規則檢查（車與號誌）：生成出來的車停在哪裡、貼不貼地，號誌數量，
-//! NPC 車的避障射線看得到什麼。共用的啟動流程與工具在 `map_rules`
+//! NPC 車開的地方有沒有東西擋著。共用的啟動流程與工具在 `map_rules`
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
 use super::map_rules::{built_world, layout_of, on_a_road, positions_of, xz};
 use crate::vehicle::{NpcVehicle, SignalHead, Vehicle, INITIAL_TRAFFIC};
-use crate::world::{StreetFurniture, SurfaceKind};
+use crate::world::SurfaceKind;
 
 #[test]
 fn vehicles_start_on_a_road() {
@@ -33,43 +33,110 @@ fn vehicles_start_on_a_road() {
 }
 
 #[test]
-fn every_npc_car_waits_on_the_first_corner_of_its_route_facing_the_next() {
+fn every_npc_car_starts_in_its_lane_15_m_before_the_stop_line() {
     let mut app = built_world();
     let layout = layout_of(&app);
     let world = app.world_mut();
-    // (位置, 車頭方向, 車種, 路線的點, 正要去第幾個點)
     let cars: Vec<_> = world
         .query::<(&Transform, &Vehicle, &NpcVehicle)>()
         .iter(world)
-        .map(|(transform, vehicle, npc)| {
-            (
-                transform.translation,
-                transform.forward().as_vec3(),
-                vehicle.vehicle_type,
-                npc.waypoints.to_vec(),
-                npc.current_wp_index,
-            )
-        })
+        .map(|(transform, vehicle, npc)| (*transform, vehicle.vehicle_type, npc.clone()))
         .collect();
     assert_eq!(cars.len(), INITIAL_TRAFFIC.len());
     for (name, vehicle_type, _) in INITIAL_TRAFFIC {
-        let points = &layout.route(name).points;
-        let (pos, forward, spawned_type, _, target) = cars
+        let (transform, spawned_type, npc) = cars
             .iter()
-            .find(|(.., waypoints, _)| waypoints == points)
+            .find(|(.., npc)| npc.route.is_some_and(|i| layout.routes[i].name == name))
             .unwrap_or_else(|| panic!("{name} 沒有車"));
         assert_eq!(*spawned_type, vehicle_type, "{name} 的車種");
+        let start = layout.route(name).start;
+        assert_eq!(npc.track, crate::vehicle::Track::Strip(start), "{name}");
+        let strip = &layout.lanes.strips[start];
+        let (along, lateral) = strip.path.project(xz(transform.translation));
+        let stop = strip.stops.last().expect("開到有號誌的路口").at;
         assert!(
-            xz(*pos).distance(xz(points[0])) < 0.01,
-            "{name} 的車在 {pos}，不在第一個轉角 {}",
-            points[0]
+            (stop - along - 15.0).abs() < 0.01 && lateral.abs() < 0.01,
+            "{name} 的車在停止線前 {} m、偏 {lateral} m",
+            stop - along
         );
-        assert_eq!(*target, 1, "{name} 的車要先開往第二個轉角");
-        let to_next = (points[1] - points[0]).normalize();
+        let forward = xz(transform.forward().as_vec3());
         assert!(
-            forward.dot(to_next) > 0.999,
-            "{name} 的車頭朝 {forward}，第二個轉角在 {to_next} 的方向"
+            forward.dot(strip.heading.outward()) > 0.999,
+            "{name} 的車頭朝 {forward}"
         );
+    }
+}
+
+#[test]
+fn nothing_solid_but_cars_and_people_stands_where_npc_cars_drive() {
+    use crate::world::{collider_footprint, LanePath, ROAD_Y};
+    use bevy_rapier3d::prelude::KinematicCharacterController;
+    // NPC 車不看建築、街道家具、邊界牆：每一條車道段與連接線，公車的車身寬度（2.8 m）裡都沒有它們。
+    // 離地 2 m 以上的不算，車從底下過。邊界牆就在路的盡頭，離邊界 4 m（公車長度的一半）內的不看
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let world = app.world_mut();
+    let mut colliders = world.query_filtered::<(
+        &GlobalTransform,
+        &Collider,
+        Option<&Name>,
+    ), (Without<Vehicle>, Without<KinematicCharacterController>)>();
+    let mut grounds = 0;
+    let mut solid: Vec<(Rect, String)> = Vec::new();
+    for (global, collider, name) in colliders.iter(world) {
+        let at = global.translation();
+        if at.distance(layout.ground_center) < 1e-4 {
+            grounds += 1;
+            continue;
+        }
+        let bottom = at.y + collider.raw.compute_local_aabb().mins.y;
+        if bottom < ROAD_Y + 2.0 {
+            solid.push((
+                collider_footprint(collider, global),
+                format!("{name:?} {at:.1}"),
+            ));
+        }
+    }
+    assert_eq!(grounds, 1, "地面");
+    assert!(solid.len() > 100, "只看到 {} 個碰撞體", solid.len());
+    let lanes = &layout.lanes;
+    let strips = lanes.strips.iter().map(|s| &s.path);
+    let paths: Vec<&LanePath> = strips.chain(lanes.links.iter().map(|l| &l.path)).collect();
+    let b = &layout.bounds;
+    let inside = Rect::new(b.min_x, b.min_z, b.max_x, b.max_z).inflate(-4.0);
+    let mut wrong = std::collections::BTreeSet::new();
+    for path in paths {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = (path.length() / 0.5).ceil() as u16;
+        for k in 0..=steps {
+            let p = path.at((f32::from(k) * 0.5).min(path.length())).pos;
+            if !inside.contains(p) {
+                continue;
+            }
+            for (rect, what) in &solid {
+                if p.distance_squared(p.clamp(rect.min, rect.max)) < 1.4 * 1.4 {
+                    wrong.insert(what.clone());
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "車道上有東西：{wrong:#?}");
+}
+
+#[test]
+fn npc_cars_see_the_player_and_every_parked_car() {
+    use crate::player::Player;
+    let mut app = built_world();
+    let seen = crate::vehicle::seen_by_npc_cars(app.world_mut());
+    let world = app.world_mut();
+    let expected: Vec<Entity> = world
+        .query_filtered::<Entity, Or<(With<Player>, With<Vehicle>)>>()
+        .iter(world)
+        .collect();
+    // 玩家、出生點旁的兩台、每條路線一台
+    assert_eq!(expected.len(), 3 + INITIAL_TRAFFIC.len());
+    for entity in expected {
+        assert!(seen.contains(&entity), "{:?}", world.get::<Name>(entity));
     }
 }
 
@@ -153,61 +220,6 @@ fn vehicles_sit_on_the_ground_wheels_and_collider() {
     }
     wrong.sort();
     assert_eq!(wrong, Vec::<String>::new(), "物理地面的頂面在 {top}");
-}
-
-#[test]
-fn npc_obstacle_rays_see_only_cars_and_people_in_the_built_world() {
-    use crate::vehicle::{IgnoredByObstacleRays, OBSTACLE_RAY_GROUPS};
-    use bevy_rapier3d::prelude::{CollisionGroups, KinematicCharacterController};
-    // NPC 車的避障射線只該看到車和人：煞車狀態不會自己解除，打到路邊的東西就永遠停在那裡。
-    // 用射線同一組群組、同一個排除條件判斷；沒設群組的碰撞體預設屬於所有群組。
-    // 人都是角色控制器帶著走的。地面也沒設群組（屍體靠它擋住），但射線是水平的、打不到它
-    let mut app = built_world();
-    let layout = layout_of(&app);
-    let world = app.world_mut();
-    let ignored: std::collections::HashSet<Entity> = world
-        .query_filtered::<Entity, IgnoredByObstacleRays>()
-        .iter(world)
-        .collect();
-    let mut colliders = world.query_filtered::<(
-        Entity,
-        &GlobalTransform,
-        Option<&CollisionGroups>,
-        Has<Vehicle>,
-        Has<KinematicCharacterController>,
-        Has<StreetFurniture>,
-        Option<&Name>,
-    ), With<Collider>>();
-    let ray = OBSTACLE_RAY_GROUPS;
-    let mut grounds = 0;
-    let mut wrong = Vec::new();
-    for (entity, transform, groups, vehicle, person, furniture, name) in colliders.iter(world) {
-        if ignored.contains(&entity) {
-            continue;
-        }
-        let groups = groups.copied().unwrap_or_default();
-        // rapier 的群組判斷：雙方的成員都要在對方的過濾裡
-        let seen = ray.memberships.intersects(groups.filters)
-            && groups.memberships.intersects(ray.filters);
-        if !seen || vehicle || person {
-            continue;
-        }
-        let pos = transform.translation();
-        if pos.distance(layout.ground_center) < 1e-4 {
-            grounds += 1;
-            continue;
-        }
-        wrong.push(format!(
-            "{} {name:?} 在 {pos:.1}",
-            if furniture { "街道家具" } else { "" }
-        ));
-    }
-    assert_eq!(grounds, 1, "地面");
-    assert!(
-        wrong.is_empty(),
-        "NPC 車的避障射線看得到這些不是車也不是人的東西（{} 個）：{wrong:#?}",
-        wrong.len()
-    );
 }
 
 #[test]

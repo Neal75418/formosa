@@ -1,292 +1,20 @@
-//! NPC 車 AI 的測試：轉向、巡航速度上限、開場的每台車繞自己的路線
+//! NPC 車沿車道網開：五條路線繞圈、開場的位置、不開出地圖
 
+use super::test_drive::{no_signals, straight_road, TestDrive, WEATHERS};
 use super::*;
-use crate::core::COLLISION_GROUP_STATIC;
-use crate::vehicle::{NpcVehicle, VehiclePreset};
-use crate::world::{segment_rect, MapLayout, NpcRoute, SurfaceKind, CURB_WIDTH};
-use std::sync::Arc;
+use crate::world::{ximending_layout, SurfaceKind};
+use bevy::ecs::system::RunSystemOnce;
 
-/// 車停在原點、車頭朝北（−Z），目標在 target：導航一次後的轉向輸入
-fn steer_towards(target: Vec3) -> f32 {
-    let mut npc = NpcVehicle {
-        waypoints: Arc::new(vec![target]),
-        ..default()
-    };
-    let mut input = VehicleInput::default();
-    navigate_to_waypoint(
-        &mut npc,
-        &Transform::IDENTITY,
-        &mut input,
-        &NpcDrivingConfig::default(),
-    );
-    input.steer_input
-}
-
-#[test]
-fn npc_steers_towards_the_side_the_waypoint_is_on() {
-    // 轉向輸入和玩家開車同一套：正的往左（A 鍵）、負的往右（D 鍵）
-    assert!(
-        steer_towards(Vec3::new(30.0, 0.0, -30.0)) < 0.0,
-        "目標在右前方要右轉"
-    );
-    assert!(
-        steer_towards(Vec3::new(-30.0, 0.0, -30.0)) > 0.0,
-        "目標在左前方要左轉"
-    );
-    assert_eq!(
-        steer_towards(Vec3::new(0.0, 0.0, -30.0)),
-        0.0,
-        "目標在正前方不轉"
-    );
-}
-
-/// 車速是極速的 speed_ratio 倍、目標在正前方：巡航一次後的油門
-fn cruising_throttle(speed_ratio: f32, config: &NpcDrivingConfig) -> f32 {
-    let mut vehicle = Vehicle::default();
-    vehicle.current_speed = vehicle.max_speed * speed_ratio;
-    let mut npc = NpcVehicle {
-        waypoints: Arc::new(vec![Vec3::new(0.0, 0.0, -100.0)]),
-        ..default()
-    };
-    let mut input = VehicleInput::default();
-    handle_cruising_state(
-        &mut npc,
-        &mut Transform::IDENTITY.clone(),
-        &mut input,
-        &vehicle,
-        0.0,
-        config,
-    );
-    input.throttle_input
-}
-
-#[test]
-fn cruising_npc_lets_off_the_throttle_above_its_cruising_speed() {
-    let config = NpcDrivingConfig::default();
-    let ratio = config.cruising_speed_ratio;
-    assert_eq!(
-        cruising_throttle(ratio - 0.05, &config),
-        0.7,
-        "還沒到巡航速度：油門踩七成"
-    );
-    assert_eq!(
-        cruising_throttle(ratio + 0.05, &config),
-        0.0,
-        "超過巡航速度要鬆油門"
-    );
-    // 門檻跟著設定走
-    let slow = NpcDrivingConfig {
-        cruising_speed_ratio: 0.3,
-        ..default()
-    };
-    assert!(cruising_throttle(0.25, &slow) > 0.0);
-    assert_eq!(cruising_throttle(0.35, &slow), 0.0);
-}
-
-/// 測試用的駕駛：正式的 `npc_vehicle_ai` 要有 Rapier 才跑，這裡不看障礙物，其餘照正式的順序：
-/// 有號誌時先看號誌，再照狀態行動。沒有號誌時狀態由測試自己設
-fn act(
-    time: Res<Time>,
-    config: Res<VehicleConfig>,
-    weather: Res<WeatherState>,
-    network: Option<Res<SignalNetwork>>,
-    mut query: Query<(
-        &mut NpcVehicle,
-        &mut Transform,
-        &Vehicle,
-        &VehicleBraking,
-        &mut VehicleInput,
-    )>,
-) {
-    for (mut npc, mut transform, vehicle, braking, mut input) in &mut query {
-        let max_decel = npc_full_brake(braking, None, None, &weather, &config);
-        if let Some(network) = &network {
-            heed_signals(
-                &mut npc,
-                &transform,
-                vehicle,
-                max_decel,
-                network,
-                &config.npc,
-            );
-        }
-        act_on_state(
-            &mut npc,
-            &mut transform,
-            vehicle,
-            &mut input,
-            max_decel,
-            time.delta_secs(),
-            &config,
-        );
+/// 路線上的車不停紅燈：車道段上沒有停止線
+fn without_signals() -> MapLayout {
+    let mut layout = ximending_layout();
+    for strip in &mut layout.lanes.strips {
+        strip.stops.clear();
     }
+    layout
 }
 
-/// 一台上路的 NPC 車：每呼叫一次 `step` 跑一幀（預設 1/60 秒）。
-/// 只有「照狀態行動」和運動兩個系統、單執行緒跑，一圈幾千幀才跑得快
-struct TestDrive {
-    world: World,
-    schedule: Schedule,
-    car: Entity,
-    /// 一幀幾秒
-    dt: f32,
-}
-
-impl TestDrive {
-    /// 車從 start 出發、依序開往 waypoints（先去第 first 個）
-    fn new(start: Transform, preset: VehiclePreset, waypoints: Vec<Vec3>, first: usize) -> Self {
-        use bevy::ecs::schedule::ExecutorKind;
-
-        let mut world = World::new();
-        world.insert_resource(crate::world::ximending_layout().bounds);
-        world.init_resource::<Time>();
-        world.init_resource::<WeatherState>();
-        world.init_resource::<VehicleConfig>();
-        let mut schedule = Schedule::default();
-        schedule
-            .set_executor_kind(ExecutorKind::SingleThreaded)
-            .add_systems((act, npc_vehicle_motion_system).chain());
-        let car = world
-            .spawn((
-                start,
-                preset.into_components(),
-                NpcVehicle {
-                    waypoints: Arc::new(waypoints),
-                    current_wp_index: first,
-                    ..default()
-                },
-            ))
-            .id();
-        Self {
-            world,
-            schedule,
-            car,
-            dt: 1.0 / 60.0,
-        }
-    }
-
-    /// 每秒 fps 幀
-    fn with_fps(mut self, fps: f32) -> Self {
-        self.dt = 1.0 / fps;
-        self
-    }
-
-    /// 路上有號誌：每幀先走號誌，車照號誌開
-    fn with_signals(mut self, network: SignalNetwork) -> Self {
-        self.world.insert_resource(network);
-        self
-    }
-
-    /// 跑一幀：回傳 (位置, 正要去第幾個點)
-    fn step(&mut self) -> (Vec3, usize) {
-        self.world
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(self.dt));
-        if let Some(mut network) = self.world.get_resource_mut::<SignalNetwork>() {
-            network.advance(self.dt);
-        }
-        self.schedule.run(&mut self.world);
-        (
-            self.world.get::<Transform>(self.car).unwrap().translation,
-            self.world
-                .get::<NpcVehicle>(self.car)
-                .unwrap()
-                .current_wp_index,
-        )
-    }
-}
-
-#[test]
-fn npc_car_turns_towards_a_waypoint_on_either_side_and_reaches_it() {
-    // 車頭朝北，目標在前方 40 m、右邊或左邊 40 m：要轉過去（8 秒內到 5 m 以內），不是背對它開走
-    for side in [1.0, -1.0] {
-        let target = Vec3::new(40.0 * side, 0.5, -40.0);
-        let start = Transform::from_xyz(0.0, 0.5, 0.0);
-        let mut drive = TestDrive::new(start, VehiclePreset::car(), vec![target], 0);
-        let closest = (0..480)
-            .map(|_| drive.step().0.distance(target))
-            .fold(f32::INFINITY, f32::min);
-        assert!(closest < 5.0, "目標 {target}：最近只到 {closest} m");
-    }
-}
-
-/// 車以每秒 10 m 往北開，接著 10 秒都處在 state 這個狀態：
-/// 回傳 (往北最遠開到幾公尺, 最後停在往北幾公尺, 最後的車速)
-fn hold_state_for_ten_seconds(state: NpcState) -> (f32, f32, f32) {
-    let far_north = Vec3::new(0.0, 0.5, -500.0);
-    let mut drive = TestDrive::new(
-        Transform::from_xyz(0.0, 0.5, 0.0),
-        VehiclePreset::car(),
-        vec![far_north],
-        0,
-    );
-    drive
-        .world
-        .get_mut::<Vehicle>(drive.car)
-        .unwrap()
-        .current_speed = 10.0;
-    drive.world.get_mut::<NpcVehicle>(drive.car).unwrap().state = state;
-    let mut furthest = 0.0_f32;
-    let mut north = 0.0;
-    for _ in 0..600 {
-        north = -drive.step().0.z;
-        furthest = furthest.max(north);
-        assert_eq!(
-            drive.world.get::<NpcVehicle>(drive.car).unwrap().state,
-            state,
-            "狀態中途變了"
-        );
-    }
-    let speed = drive.world.get::<Vehicle>(drive.car).unwrap().current_speed;
-    (furthest, north, speed)
-}
-
-#[test]
-fn npc_car_told_to_stop_brakes_to_a_halt_and_stays_there() {
-    for state in [NpcState::Braking, NpcState::Stopped] {
-        let (furthest, north, speed) = hold_state_for_ten_seconds(state);
-        // 踩煞車約 2.6 m 停住；不踩、只靠滑行要 6 m
-        assert!(furthest < 4.0, "{state:?}：滑了 {furthest} m 才停");
-        assert!(
-            furthest - north < 0.05,
-            "{state:?}：停下後又倒退了 {} m",
-            furthest - north
-        );
-        assert_eq!(speed, 0.0, "{state:?}：最後還在動");
-    }
-}
-
-#[test]
-fn stopping_npc_releases_the_brake_once_it_would_mean_reverse() {
-    // 回傳 (油門, 煞車)
-    let inputs_at = |speed: f32| {
-        let vehicle = Vehicle {
-            current_speed: speed,
-            ..default()
-        };
-        let mut input = VehicleInput {
-            throttle_input: 0.7,
-            ..default()
-        };
-        brake_to_a_stop(&vehicle, &mut input);
-        (input.throttle_input, input.brake_input)
-    };
-    assert_eq!(inputs_at(10.0), (0.0, 1.0));
-    assert_eq!(inputs_at(BRAKE_TO_REVERSE_SPEED + 0.01), (0.0, 1.0));
-    // 車輛物理從這個速度起把煞車當成倒車
-    assert_eq!(inputs_at(BRAKE_TO_REVERSE_SPEED), (0.0, 0.0));
-    assert_eq!(inputs_at(0.0), (0.0, 0.0));
-    // 正在倒退的車也是放開，讓它自己滑停
-    assert_eq!(inputs_at(-2.0), (0.0, 0.0));
-}
-
-#[test]
-fn reversing_npc_car_backs_up() {
-    let (_, north, speed) = hold_state_for_ten_seconds(NpcState::Reversing);
-    assert!(north < -1.0 && speed < 0.0, "往北 {north} m、車速 {speed}");
-}
-
-/// 車行道的範圍：拼路面函式產出的車行道（路口裡交會路接進來、補上人行道與分隔島斷口的部分也在內）
+/// 車行道的範圍
 fn carriageway(layout: &MapLayout) -> Vec<Rect> {
     layout
         .road_surfaces()
@@ -296,310 +24,385 @@ fn carriageway(layout: &MapLayout) -> Vec<Rect> {
         .collect()
 }
 
-/// 分隔島的範圍：綠色的部分加上圍著它的路緣石
-fn islands(layout: &MapLayout) -> Vec<Rect> {
-    layout
-        .road_surfaces()
-        .into_iter()
-        .filter(|s| s.kind == SurfaceKind::Island)
-        .map(|s| s.rect.inflate(CURB_WIDTH))
-        .collect()
+/// p 離這些範圍最近幾公尺；在裡面是 0
+fn distance_to(rects: &[Rect], p: Vec2) -> f32 {
+    rects
+        .iter()
+        .map(|rect| p.distance(p.clamp(rect.min, rect.max)))
+        .fold(f32::INFINITY, f32::min)
 }
 
-/// 車身中心在分隔島上的紀錄：壓進最深幾公尺（離島邊最近的那一邊；沒上島是 None）、
-/// 在島上走了多遠（離島再上島，中間那段不算）
-#[derive(Default)]
-struct IslandVisit {
-    depth: Option<f32>,
-    path: f32,
-    last: Option<Vec2>,
+/// 繞一圈的紀錄
+#[derive(Default, Debug)]
+struct Lap {
+    /// 回到起點那一截用了幾秒；沒繞完是 None
+    seconds: Option<f32>,
+    /// 車身中心離參考線最遠幾公尺
+    worst_lateral: f32,
+    /// 在彎裡時，車速最多超過限速多少（m/s）
+    worst_overspeed: f32,
+    /// 車身四個角離開車行道最遠幾公尺
+    worst_outside: f32,
+    /// 最大的煞車（m/s²）
+    hardest_brake: f32,
+    /// 開到不在路線上的車道段
+    left_route: bool,
 }
 
-impl IslandVisit {
-    fn record(&mut self, islands: &[Rect], p: Vec2) {
-        let mut on_island = false;
-        for rect in islands.iter().filter(|rect| rect.contains(p)) {
-            let depth = (p - rect.min).min(rect.max - p).min_element();
-            self.depth = Some(self.depth.map_or(depth, |d| d.max(depth)));
-            on_island = true;
-        }
-        if on_island {
-            self.path += self.last.map_or(0.0, |last| last.distance(p));
-            self.last = Some(p);
-        } else {
-            self.last = None;
-        }
-    }
-
-    fn exceeds(&self, depth_allowed: f32, path_allowed: f32) -> bool {
-        self.depth
-            .is_some_and(|d| d > depth_allowed || self.path > path_allowed)
-    }
-}
-
-#[test]
-fn island_visit_catches_a_shallow_crossing_and_skips_the_gap_between_visits() {
-    // 寬 4.5 m 的島（和中央分隔島連路緣石一樣寬），點每 0.1 m 一個
-    let island = [Rect::new(0.0, 0.0, 4.5, 20.0)];
-    let at = |x: i16, z: i16| Vec2::new(f32::from(x) * 0.1, f32::from(z) * 0.1);
-    // 貼著島端 0.5 m 橫越整個島：只壓進 0.5 m，但在島上走了 4 m 多
-    let mut across = IslandVisit::default();
-    for x in -10..=55 {
-        across.record(&island, at(x, 5));
-    }
-    assert!(
-        across.exceeds(1.0, 3.0),
-        "壓進 {:?} m、走了 {} m",
-        across.depth,
-        across.path
-    );
-    assert!(
-        !across.exceeds(1.0, f32::INFINITY),
-        "只看深度就抓到：壓進 {:?} m",
-        across.depth
-    );
-    // 從島端直直壓進 1.5 m 再停住：只走 1.5 m，要靠深度抓
-    let mut deep = IslandVisit::default();
-    for z in -5..=15 {
-        deep.record(&island, at(22, z));
-    }
-    assert!(
-        deep.exceeds(1.0, 3.0),
-        "壓進 {:?} m、走了 {} m",
-        deep.depth,
-        deep.path
-    );
-    // 沿著島邊上島 1 m、下島走 3 m、再上島 1 m：中間在島外那段不算
-    let mut twice = IslandVisit::default();
-    for (x, zs) in [(2, 10..=20), (-2, 21..=49), (2, 50..=60)] {
-        for z in zs {
-            twice.record(&island, at(x, z));
-        }
-    }
-    assert!((twice.path - 2.0).abs() < 1e-3, "走了 {} m", twice.path);
-    assert!(!twice.exceeds(1.0, 3.0));
-}
-
-/// 一台 NPC 車照正式生成的方式上路（停在路線第一個轉角、車頭朝第二個），繞滿 laps 圈
-/// 或跑滿 max_frames 幀為止：回傳 (繞完幾圈, 車身中心離開車行道最遠幾公尺)
-fn drive_route(
+/// 一台車從路線的起點出發繞一圈，沒有號誌、沒有別的車
+fn lap(
     layout: &MapLayout,
-    route: &NpcRoute,
-    preset: VehiclePreset,
-    laps: usize,
-    max_frames: usize,
-) -> (usize, f32) {
-    let points = &route.points;
-    let heading = (points[1] - points[0]).normalize();
-    let start = Transform::from_translation(points[0] + Vec3::Y * 0.5)
-        .with_rotation(crate::core::math::look_rotation_y_flat(heading));
-    let mut drive = TestDrive::new(start, preset, points.clone(), 1);
-    let carriageway = carriageway(layout);
-    let (mut done, mut worst, mut heading_for) = (0, 0.0_f32, 1);
-    for _ in 0..max_frames {
-        let (pos, target) = drive.step();
-        let pos = Vec2::new(pos.x, pos.z);
-        let off = carriageway
-            .iter()
-            .map(|rect| pos.distance(pos.clamp(rect.min, rect.max)))
-            .fold(f32::INFINITY, f32::min);
-        worst = worst.max(off);
-        // 目標從第一個點換成第二個點＝又回到出發的轉角
-        if heading_for == 0 && target == 1 {
-            done += 1;
-            if done == laps {
-                break;
+    name: &str,
+    kind: VehicleType,
+    weather: crate::core::WeatherType,
+    fps: f32,
+) -> Lap {
+    let index = layout.routes.iter().position(|r| r.name == name).unwrap();
+    let route = &layout.routes[index];
+    let streets = carriageway(layout);
+    let size = npc_chassis(kind).0;
+    let half = Vec2::new(size.x, size.z) / 2.0;
+    let mut drive = TestDrive::new(layout.clone(), no_signals(), fps).with_weather(weather);
+    let length = layout.lanes.strips[route.start].path.length();
+    let npc = NpcVehicle::new(route.start, Some(index));
+    let car = drive.npc(kind, npc, length - 15.0, 0.0);
+    let mut lap = Lap::default();
+    let mut away = false;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for frame in 1..=(400.0 * fps) as u32 {
+        let before = drive.speed(car);
+        drive.step();
+        let speed = drive.speed(car);
+        lap.hardest_brake = lap.hardest_brake.max((before - speed) * fps);
+        let (pos, heading) = drive.pose(car);
+        let path = drive.driver(car).track.path(&layout.lanes);
+        let (along, lateral) = path.project(pos);
+        lap.worst_lateral = lap.worst_lateral.max(lateral.abs());
+        if (0.0..path.length()).contains(&along) {
+            let curvature = path.at(along).curvature;
+            if curvature != 0.0 {
+                let limit = cornering_limit(&mut drive, car, 1.0 / curvature.abs());
+                lap.worst_overspeed = lap.worst_overspeed.max(speed - limit);
             }
         }
-        heading_for = target;
+        let body = Body {
+            pos,
+            heading,
+            half,
+            velocity: Vec2::ZERO,
+        };
+        for corner in body.corners() {
+            lap.worst_outside = lap.worst_outside.max(distance_to(&streets, corner));
+        }
+        let Track::Strip(strip) = drive.driver(car).track else {
+            continue;
+        };
+        lap.left_route |= route.turn_at(strip).is_none();
+        let home = layout.lanes.abreast(route.start).any(|i| i == strip);
+        if home && away {
+            #[allow(clippy::cast_precision_loss)]
+            let seconds = frame as f32 / fps;
+            lap.seconds = Some(seconds);
+            break;
+        }
+        away |= !home;
     }
-    (done, worst)
+    lap
 }
 
-/// 車身中心最多可以離開車行道多遠（公尺）：轉彎時壓到路緣不算，開上人行道才算
-const CARRIAGEWAY_TOLERANCE: f32 = 0.5;
-
-#[test]
-fn every_npc_car_laps_its_route_on_the_carriageway() {
-    // 開場的每一台車各繞自己的路線兩圈（沒有避障、號誌和其他車），6 分鐘內要繞完
-    let layout = crate::world::ximending_layout();
-    for (name, vehicle_type, _) in crate::vehicle::INITIAL_TRAFFIC {
-        let (laps, worst) = drive_route(
-            &layout,
-            layout.route(name),
-            VehiclePreset::for_type(vehicle_type),
-            2,
-            60 * 360,
-        );
-        assert_eq!(laps, 2, "{name} 的{vehicle_type:?}繞不完兩圈");
-        assert!(
-            worst <= CARRIAGEWAY_TOLERANCE,
-            "{name} 的{vehicle_type:?}離開車行道最遠 {worst} m"
-        );
-    }
+/// 這台車這時在半徑 radius 的彎裡的限速
+fn cornering_limit(drive: &mut TestDrive, car: Entity, radius: f32) -> f32 {
+    let world = &drive.world;
+    let parts = (
+        world.get::<Vehicle>(car).unwrap(),
+        world.get::<VehiclePowerBand>(car).unwrap(),
+        world.get::<VehicleBraking>(car).unwrap(),
+        world.get::<VehicleSteering>(car).unwrap(),
+        None,
+        None,
+    );
+    let weather = world.resource::<WeatherState>();
+    ability(parts, weather, world.resource::<VehicleConfig>()).cornering_speed(radius)
 }
 
 #[test]
-fn npc_car_pulling_away_near_a_corner_keeps_its_body_on_the_road() {
-    // 車離轉角不到 waypoint_arrival_distance_sq 開根號的距離就換成下一個轉角當目標；停在這個範圍邊上的車
-    // （等紅燈、前面有車）起步時車速很低，幾乎原地轉過去，之後沿著和下一段車道平行、往彎內偏到這個距離的線開。
-    // 每條路線的每個轉角，讓那台車停在轉角前 0～這個距離的車道上再放行，
-    // 開到下一個轉角之前，車身四個角都要在路的範圍內、車身中心不上分隔島。放行分兩種：照常加速；
-    // 和轉彎途中一直被前方的車煞住（車速壓在 CRAWL，車頭對準新目標才放開），幾乎原地轉，切角最多。
-    // npc_vehicle_motion_system 車速超過 0.5 m/s 才轉向：CRAWL 壓在剛好轉得動的速度
-    const CRAWL: f32 = 0.6;
-    // 迴轉時被煞住，車身中心越過分隔島開口邊緣是已知的限制：實測最深壓進 0.48 m、在島上走 2.02 m，
-    // 各取 1 m、3 m 留餘量。只看深度會漏掉貼著島端橫越過去（中央分隔島連路緣石寬 4.5 m）
-    const U_TURN_ISLAND_DEPTH: f32 = 1.0;
-    const U_TURN_ISLAND_PATH: f32 = 3.0;
-    let layout = crate::world::ximending_layout();
-    let roads: Vec<Rect> = layout.segments.iter().map(segment_rect).collect();
-    let islands = islands(&layout);
-    let arrival = VehicleConfig::default()
-        .npc
-        .waypoint_arrival_distance_sq
-        .sqrt();
-    let mut wrong = Vec::new();
-    for (name, vehicle_type, _) in crate::vehicle::INITIAL_TRAFFIC {
-        let points = &layout.route(name).points;
-        let half = crate::vehicle::npc_chassis(vehicle_type).0 / 2.0;
-        let n = points.len();
-        for k in 0..n {
-            let along = (points[k] - points[(k + n - 1) % n]).normalize();
-            // 在同一條路上迴轉（前後三個轉角都在同一段路的範圍內，中華路在路口掉頭）時被煞住，
-            // 車身中心會越過中央分隔島的開口，怎麼選車道都避不開
-            // （docs/known-issues.md「NPC 車離轉角 5 m 就換下一個目標」那一列）：這種壓進島的深度、
-            // 在島上走的距離放寬到 U_TURN_ISLAND_DEPTH、U_TURN_ISLAND_PATH
-            let u_turn = roads.iter().any(|rect| {
-                [points[(k + n - 1) % n], points[k], points[(k + 1) % n]]
-                    .iter()
-                    .all(|p| rect.contains(Vec2::new(p.x, p.z)))
-            });
-            for (step, crawl) in (0..=10).flat_map(|step| [(step, false), (step, true)]) {
-                // 0、0.5……5 m：最後一組停在範圍邊上，起步後才換目標
-                #[allow(clippy::cast_precision_loss)]
-                let back = arrival * step as f32 / 10.0;
-                let start = Transform::from_translation(points[k] - along * back + Vec3::Y * 0.5)
-                    .with_rotation(crate::core::math::look_rotation_y_flat(along));
-                let mut drive = TestDrive::new(
-                    start,
-                    VehiclePreset::for_type(vehicle_type),
-                    points.clone(),
-                    k,
-                );
-                let (mut deepest, mut corner) = (0.0_f32, Vec2::ZERO);
-                let mut island = IslandVisit::default();
-                let mut crawling = crawl;
-                for _ in 0..60 * 60 {
-                    let (pos, target) = drive.step();
-                    if target == (k + 2) % n {
-                        break;
-                    }
-                    if crawling {
-                        let heading = drive.world.get::<Transform>(drive.car).unwrap().forward();
-                        let to_target = (points[target] - pos).with_y(0.0).normalize();
-                        crawling = target != (k + 1) % n
-                            || heading.with_y(0.0).normalize().dot(to_target) < 0.999;
-                    }
-                    if crawling {
-                        let mut vehicle = drive.world.get_mut::<Vehicle>(drive.car).unwrap();
-                        vehicle.current_speed = vehicle.current_speed.min(CRAWL);
-                    }
-                    let transform = drive.world.get::<Transform>(drive.car).unwrap();
-                    let (distance, at) = traffic::body_outside_roads(&roads, transform, half);
-                    if distance > deepest {
-                        (deepest, corner) = (distance, at);
-                    }
-                    island.record(&islands, Vec2::new(pos.x, pos.z));
-                }
-                let (depth_allowed, path_allowed) = if crawl && u_turn {
-                    (U_TURN_ISLAND_DEPTH, U_TURN_ISLAND_PATH)
-                } else {
-                    (f32::NEG_INFINITY, f32::NEG_INFINITY)
-                };
-                let island_too_far = island.exceeds(depth_allowed, path_allowed);
-                if deepest > 0.0 || island_too_far {
-                    let mut what = Vec::new();
-                    if deepest > 0.0 {
-                        what.push(format!(
-                            "車身進街廓 {deepest:.2} m（車角 ({:.1}, {:.1})）",
-                            corner.x, corner.y
-                        ));
-                    }
-                    if let Some(d) = island.depth.filter(|_| island_too_far) {
-                        what.push(format!(
-                            "車身中心開上分隔島 {d:.2} m、在島上走了 {:.2} m",
-                            island.path
-                        ));
-                    }
-                    wrong.push(format!(
-                        "{name} 的{vehicle_type:?}停在第 {k} 個轉角前 {back} m{}：{}",
-                        if crawl { "、轉彎時被煞住" } else { "" },
-                        what.join("、")
-                    ));
-                }
-            }
+fn a_bus_on_flat_tyres_cruises_no_faster_than_it_can() {
+    let mut drive = TestDrive::new(straight_road(false), no_signals(), 60.0);
+    let bus = drive.npc(VehicleType::Bus, NpcVehicle::new(0, None), 0.0, 0.0);
+    let mut tyres = TireDamage::default();
+    (0..4).for_each(|i| tyres.pop_tire(i));
+    drive.world.entity_mut(bus).insert(tyres);
+    drive.run(40.0, |_| ());
+    // 四輪都爆，極速剩一半
+    let top = drive.world.get::<Vehicle>(bus).unwrap().max_speed / 2.0;
+    assert!(top < cruise_speed(VehicleType::Bus));
+    assert!((drive.speed(bus) - top).abs() < 0.1, "{}", drive.speed(bus));
+}
+
+#[test]
+fn a_cars_ability_counts_its_parts_its_tyres_and_the_weather() {
+    use crate::core::WeatherType::{Clear, Stormy};
+    // 量五樣：（極速、煞車、油門、抓地力、轉向）
+    let measure = |weather, mods: VehicleModifications, flat: usize| {
+        let mut drive =
+            TestDrive::new(straight_road(false), no_signals(), 60.0).with_weather(weather);
+        let car = drive.npc(VehicleType::Car, NpcVehicle::new(0, None), 0.0, 5.0);
+        let mut tyres = TireDamage::default();
+        (0..flat).for_each(|i| tyres.pop_tire(i));
+        let world = &drive.world;
+        let parts = (
+            world.get::<Vehicle>(car).unwrap(),
+            world.get::<VehiclePowerBand>(car).unwrap(),
+            world.get::<VehicleBraking>(car).unwrap(),
+            world.get::<VehicleSteering>(car).unwrap(),
+            Some(&mods),
+            Some(&tyres),
+        );
+        let weather = world.resource::<WeatherState>();
+        let can = ability(parts, weather, world.resource::<VehicleConfig>());
+        [
+            can.max_speed,
+            can.full_brake,
+            can.full_throttle,
+            can.traction,
+            can.max_yaw_rate(5.0),
+        ]
+    };
+    let stock = || VehicleModifications::default();
+    let plain = measure(Clear, stock(), 0);
+    let compared = |weather, mods, flat| {
+        let changed = measure(weather, mods, flat);
+        std::array::from_fn::<f32, 5, _>(|i| changed[i] / plain[i])
+    };
+    // 一級改裝是 1.1 倍，每一樣只影響自己的（抓地力也讓煞車、油門用得上更多）；四輪都爆：極速剩一半、轉向剩四成
+    let up = ModLevel::Level1;
+    let part = |change: fn(&mut VehicleModifications, ModLevel)| {
+        let mut mods = stock();
+        change(&mut mods, up);
+        compared(Clear, mods, 0)
+    };
+    for (what, got, index, expected) in [
+        ("變速箱", part(|m, l| m.transmission = l), 0, 1.1),
+        ("煞車", part(|m, l| m.brakes = l), 1, 1.1),
+        ("引擎", part(|m, l| m.engine = l), 2, 1.1),
+        ("輪胎", part(|m, l| m.tires = l), 3, 1.1),
+        ("懸吊", part(|m, l| m.suspension = l), 4, 1.1),
+        ("爆胎的極速", compared(Clear, stock(), 4), 0, 0.5),
+        ("爆胎的轉向", compared(Clear, stock(), 4), 4, 0.4),
+    ] {
+        assert!((got[index] - expected).abs() < 1e-3, "{what}：{got:?}");
+    }
+    let storm = compared(Stormy, stock(), 0);
+    assert!(storm[3] < 0.9 && storm[4] < 0.9, "{storm:?}");
+}
+
+/// 開場的每台車，在 weather 裡各繞自己的路線一圈
+fn everyone_laps_their_route(weather: crate::core::WeatherType) {
+    let layout = without_signals();
+    for (name, kind, _) in INITIAL_TRAFFIC {
+        for fps in [30.0, 60.0, 120.0] {
+            let what = format!("{name} 的{kind:?}、{weather:?}、{fps} fps");
+            let lap = lap(&layout, name, kind, weather, fps);
+            assert!(lap.seconds.is_some(), "{what}：沒繞完");
+            assert!(!lap.left_route, "{what}：離開路線");
+            assert!(lap.worst_lateral < 0.1, "{what}：偏 {}", lap.worst_lateral);
+            assert!(
+                lap.worst_overspeed < 0.1,
+                "{what}：彎裡超速 {} m/s",
+                lap.worst_overspeed
+            );
+            assert!(
+                lap.hardest_brake < 3.2,
+                "{what}：煞到 {} m/s²",
+                lap.hardest_brake
+            );
+            // 公車長 8 m，轉彎時車尾會甩出去，照剛體轉的車身留不住
+            let allowed = if kind == VehicleType::Bus { 0.2 } else { 0.0 };
+            assert!(
+                lap.worst_outside <= allowed,
+                "{what}：車身離開車行道 {} m",
+                lap.worst_outside
+            );
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn every_npc_car_laps_its_route_in_its_lane_when_clear() {
+    everyone_laps_their_route(WEATHERS[0]);
+}
+
+#[test]
+fn every_npc_car_laps_its_route_in_its_lane_when_rainy() {
+    everyone_laps_their_route(WEATHERS[1]);
+}
+
+#[test]
+fn every_npc_car_laps_its_route_in_its_lane_when_foggy() {
+    everyone_laps_their_route(WEATHERS[2]);
+}
+
+#[test]
+fn every_npc_car_laps_its_route_in_its_lane_when_stormy() {
+    everyone_laps_their_route(WEATHERS[3]);
+}
+
+#[test]
+fn every_npc_car_laps_its_route_in_its_lane_in_a_sandstorm() {
+    everyone_laps_their_route(WEATHERS[4]);
 }
 
 #[test]
 fn npc_cars_start_well_apart() {
-    // 每台車停在自己路線的第一個轉角：兩台走同一條路線、或兩條路線從同一個轉角出發，車會疊在一起
-    let layout = crate::world::ximending_layout();
-    let starts: Vec<(&str, Vec3)> = crate::vehicle::INITIAL_TRAFFIC
+    let layout = ximending_layout();
+    let starts: Vec<(&str, Vec2)> = INITIAL_TRAFFIC
         .iter()
-        .map(|(name, ..)| (*name, layout.route(name).points[0]))
+        .map(|(name, ..)| {
+            let path = &layout.lanes.strips[layout.route(name).start].path;
+            (*name, path.at(path.length()).pos)
+        })
         .collect();
-    for (i, (a, pos_a)) in starts.iter().enumerate() {
-        for (b, pos_b) in &starts[i + 1..] {
-            let gap = pos_a.distance(*pos_b);
+    for (i, (a, at)) in starts.iter().enumerate() {
+        for (b, other) in &starts[i + 1..] {
+            let gap = at.distance(*other);
             assert!(gap > 30.0, "{a} 和 {b} 的出發點只隔 {gap} m");
         }
     }
 }
 
 #[test]
-fn npc_vehicles_clamped_to_map_bounds() {
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins);
-    crate::world::install_map(&mut app);
-    app.init_resource::<WeatherState>()
-        .init_resource::<VehicleConfig>()
-        .add_systems(Update, npc_vehicle_motion_system);
-    // 四邊各一台在邊界外 0.5 m 的車
-    let b = app.world().resource::<crate::world::MapBounds>().clone();
-    let starts = [
-        Vec3::new(b.max_x + 0.5, 0.5, 0.0),
-        Vec3::new(b.min_x - 0.5, 0.5, 0.0),
-        Vec3::new(0.0, 0.5, b.max_z + 0.5),
-        Vec3::new(0.0, 0.5, b.min_z - 0.5),
-    ];
-    let ids: Vec<Entity> = starts
-        .iter()
-        .map(|p| {
-            app.world_mut()
-                .spawn((
-                    Transform::from_translation(*p),
-                    VehiclePreset::car().into_components(),
-                    NpcVehicle::default(),
-                ))
-                .id()
-        })
-        .collect();
-    app.update();
-    let pos = |e: Entity| app.world().get::<Transform>(e).unwrap().translation;
-    assert_eq!(pos(ids[0]).x, b.max_x);
-    assert_eq!(pos(ids[1]).x, b.min_x);
-    assert_eq!(pos(ids[2]).z, b.max_z);
-    assert_eq!(pos(ids[3]).z, b.min_z);
+fn an_npc_car_cruises_at_the_speed_of_its_kind() {
+    for (kind, expected) in [
+        (VehicleType::Car, 14.0),
+        (VehicleType::Taxi, 14.0),
+        (VehicleType::Bus, 11.0),
+    ] {
+        let mut drive = TestDrive::new(straight_road(false), no_signals(), 60.0);
+        let car = drive.npc(kind, NpcVehicle::new(0, None), 100.0, 0.0);
+        let mut quickest = 0.0_f32;
+        drive.run(15.0, |d| quickest = quickest.max(d.speed(car)));
+        assert!((drive.speed(car) - expected).abs() < 0.01, "{kind:?}");
+        assert!(quickest < expected + 0.01, "{kind:?}：{quickest}");
+    }
 }
 
-// 整張地圖一起跑的車流測試（號誌、Rapier、其他車）
+#[test]
+fn an_npc_car_slows_to_a_stop_where_the_road_ends() {
+    let mut drive = TestDrive::new(straight_road(false), no_signals(), 60.0);
+    let car = drive.npc(VehicleType::Car, NpcVehicle::new(0, None), 1000.0, 14.0);
+    drive.run(30.0, |_| ());
+    // 路到 z −600 為止
+    let front = drive.front(car);
+    assert!(
+        drive.speed(car) < 0.01 && (front.y + 600.0).abs() < 0.1,
+        "{front}"
+    );
+}
+
+#[test]
+fn an_npc_car_never_leaves_the_map() {
+    // 四邊各一台在邊界外 0.5 m、朝外開的車
+    let layout = straight_road(false);
+    let b = layout.bounds.clone();
+    let mut drive = TestDrive::new(layout, no_signals(), 60.0);
+    let cars = [
+        (Vec2::new(b.max_x + 0.5, 0.0), Vec2::X),
+        (Vec2::new(b.min_x - 0.5, 0.0), Vec2::NEG_X),
+        (Vec2::new(0.0, b.max_z + 0.5), Vec2::Y),
+        (Vec2::new(0.0, b.min_z - 0.5), Vec2::NEG_Y),
+    ]
+    .map(|(pos, heading)| {
+        let car = drive.parked(VehicleType::Car, pos, heading);
+        let npc = NpcVehicle {
+            accel: 1.0,
+            ..NpcVehicle::new(0, None)
+        };
+        drive.world.entity_mut(car).insert(npc);
+        car
+    });
+    // 只跑運動，AI 不會讓車開到這裡
+    drive
+        .world
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_millis(100));
+    drive
+        .world
+        .run_system_once(npc_vehicle_motion_system)
+        .unwrap();
+    let at = cars.map(|car| drive.pose(car).0);
+    assert_eq!((at[0].x, at[1].x), (b.max_x, b.min_x));
+    assert_eq!((at[2].y, at[3].y), (b.max_z, b.min_z));
+}
+
+#[test]
+fn a_car_in_a_lane_that_cannot_turn_moves_over_for_its_route() {
+    // 每條路線的每一截，從離轉彎那一線最遠的車道出發：換得過去，還在路線上，車身中心沒有離開參考線
+    let layout = without_signals();
+    let mut changed = 0;
+    for (index, route) in layout.routes.iter().enumerate() {
+        for strip in 0..layout.lanes.strips.len() {
+            let Some(turn) = route.turn_at(strip) else {
+                continue;
+            };
+            let length = layout.lanes.strips[strip].path.length();
+            // 短的一截換不完，照並排跟著轉的走
+            if layout.lanes.lane_toward(strip, turn).is_none() || length < 60.0 {
+                continue;
+            }
+            let mut drive = TestDrive::new(layout.clone(), no_signals(), 60.0);
+            let car = drive.npc(
+                VehicleType::Car,
+                NpcVehicle::new(strip, Some(index)),
+                2.0,
+                5.0,
+            );
+            let mut last = strip;
+            let mut worst = 0.0_f32;
+            for _ in 0..60 * 60 {
+                drive.step();
+                let track = &drive.driver(car).track;
+                let (_, lateral) = track.path(&layout.lanes).project(drive.pose(car).0);
+                worst = worst.max(lateral.abs());
+                match track {
+                    Track::Strip(i) => last = *i,
+                    Track::Link(_) => break,
+                    Track::Change { .. } => {}
+                }
+            }
+            let Track::Link(link) = drive.driver(car).track else {
+                panic!("{} 的車道段 {strip} 一分鐘還沒開到底", route.name);
+            };
+            let link = &layout.lanes.links[link];
+            assert_eq!(link.turn, turn, "{} 的車道段 {strip}", route.name);
+            assert!(
+                link.marked,
+                "{} 的車道段 {strip} 沒換到能轉的那一線",
+                route.name
+            );
+            assert_eq!(layout.lanes.lane_toward(last, turn), None);
+            assert!(worst < 0.1, "{} 的車道段 {strip}：偏 {worst}", route.name);
+            changed += 1;
+        }
+    }
+    assert!(changed > 5, "只試到 {changed} 條");
+}
+
+// 跟車、看到障礙停下來
+#[path = "npc_follow_tests.rs"]
+mod follow;
+
+// 真實地圖上，旁邊有別的車時換車道、進路口
+#[path = "npc_beside_tests.rs"]
+mod beside;
+
+// 互相擋住、繞過停著的東西
+#[path = "npc_stuck_tests.rs"]
+mod stuck;
+
+// 照號誌停
+#[path = "npc_signals_drive_tests.rs"]
+mod signals;
+
+// 整張地圖一起跑的車流測試（號誌、物理、其他車）
 #[path = "npc_traffic_tests.rs"]
 mod traffic;
-
-// 照號誌停：找停止線、停不停、照速度曲線停在線前
-#[path = "npc_signals_tests.rs"]
-mod signals;

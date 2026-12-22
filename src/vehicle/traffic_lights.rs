@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
 use super::{SignalNetwork, SignalSeed};
-use crate::world::{Approach, MapLayout, RoadsideFixture};
+use crate::world::{Approach, MapLayout};
 
 // ============================================================================
 // 燈號與燈頭
@@ -184,7 +184,6 @@ fn spawn_signal_head(
             Name::new("SignalHead"),
             head,
             Collider::cylinder(2.5, 0.15),
-            RoadsideFixture,
             RigidBody::Fixed,
         ))
         .with_children(|parent| {
@@ -389,11 +388,10 @@ mod tests {
 
     #[test]
     fn heads_are_solid_like_lampposts() {
-        // 燈桿和路燈一樣：固定的圓柱碰撞體（半徑 0.15、半高 2.5），避障射線不看它
+        // 燈桿和路燈一樣：固定的圓柱碰撞體（半徑 0.15、半高 2.5）
         let mut app = signal_app();
         let world = app.world_mut();
-        let mut query = world
-            .query_filtered::<(&Collider, &RigidBody), (With<SignalHead>, With<RoadsideFixture>)>();
+        let mut query = world.query_filtered::<(&Collider, &RigidBody), With<SignalHead>>();
         let mut count = 0;
         for (collider, body) in query.iter(world) {
             let cylinder = collider.as_cylinder().expect("燈桿是圓柱");

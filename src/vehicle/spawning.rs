@@ -359,8 +359,7 @@ pub fn spawn_npc_vehicle(
     rotation: Quat,
     vehicle_type: VehicleType,
     color: Color,
-    waypoints: std::sync::Arc<Vec<Vec3>>,
-    start_index: usize,
+    npc: NpcVehicle,
 ) {
     let (chassis_size, wheel_offset_z) = npc_chassis(vehicle_type);
     let preset = VehiclePreset::for_type(vehicle_type);
@@ -393,11 +392,7 @@ pub fn spawn_npc_vehicle(
             VehicleHealth::for_vehicle_type(vehicle_type), // 車輛血量
             VehicleId::new(),                              // 穩定識別碼（用於存檔）
             VehicleModifications::default(),               // 改裝狀態（用於存檔）
-            NpcVehicle {
-                waypoints,
-                current_wp_index: start_index,
-                ..default()
-            },
+            npc,
             Name::new(format!("NpcVehicle_{vehicle_type:?}")),
         ))
         .insert(TireDamage::default()) // 輪胎損壞狀態（分離插入避免 tuple 大小限制）
@@ -453,8 +448,11 @@ pub const INITIAL_TRAFFIC: [(&str, VehicleType, Color); 5] = [
     ("內環", VehicleType::Car, Color::srgb(0.2, 0.6, 0.2)),
 ];
 
-/// 系統：開場時照 `INITIAL_TRAFFIC` 每一列放一台 NPC 車，停在路線的第一個轉角、車頭朝第二個。
-/// 號誌由 `spawn_signals` 生成
+/// 開場的車離起點那條車道段的停止線多遠（公尺，車身中心）
+const INITIAL_SETBACK: f32 = 15.0;
+
+/// 系統：開場時照 `INITIAL_TRAFFIC` 每一列放一台 NPC 車，在路線起點那條車道段、停止線前 `INITIAL_SETBACK`，
+/// 沿車道的方向。號誌由 `spawn_signals` 生成
 pub fn spawn_initial_traffic(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -462,29 +460,25 @@ pub fn spawn_initial_traffic(
     shared_mats: Res<VehicleMaterials>,
     layout: Res<MapLayout>,
 ) {
-    use std::sync::Arc;
-
     info!("🚗 生成 {} 台初始交通車輛", INITIAL_TRAFFIC.len());
 
-    for (route, vehicle_type, color) in INITIAL_TRAFFIC {
-        // 路線的點由地圖資料推算（取兩條路各自那一線車道的中心），至少有兩個（讀檔時檢查）
-        let path = Arc::new(layout.route(route).points.clone());
-        let pos = path[0];
-        let next_idx = 1;
-        let dir = (path[next_idx] - pos).normalize_or_zero();
-        debug!("  - {route}：{vehicle_type:?} 於 {pos:?}");
+    for (name, vehicle_type, color) in INITIAL_TRAFFIC {
+        let route = layout.route(name);
+        let path = &layout.lanes.strips[route.start].path;
+        let on = path.at(path.length() - INITIAL_SETBACK);
+        debug!("  - {name}：{vehicle_type:?} 於 {:?}", on.pos);
 
+        let index = layout.routes.iter().position(|r| r.name == name);
         spawn_npc_vehicle(
             &mut commands,
             &mut meshes,
             &mut materials,
             &shared_mats,
-            pos,
-            look_rotation_y_flat(dir),
+            Vec3::new(on.pos.x, 0.0, on.pos.y),
+            look_rotation_y_flat(Vec3::new(on.heading.x, 0.0, on.heading.y)),
             vehicle_type,
             color,
-            path,
-            next_idx,
+            NpcVehicle::new(route.start, index),
         );
     }
 }

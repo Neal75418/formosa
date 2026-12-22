@@ -284,8 +284,9 @@ mod tests {
             assert_eq!(spawned.len(), 1);
             let (car, pos, groups) = spawned[0];
             assert!(pos.with_y(0.0).dot(ahead) <= 1e-3, "警車生在 {pos}");
-            // 警車要屬於車輛群組：NPC 車的避障射線只看車和人
             assert_eq!(groups.memberships, crate::core::COLLISION_GROUP_VEHICLE);
+            // NPC 車會讓它
+            assert!(crate::vehicle::seen_by_npc_cars(app.world_mut()).contains(&car));
             // 碰撞體（半高 0.5）的底貼著地面，輪底（半徑 0.35）也在同一個高度：不浮著、不陷進去
             assert!(
                 (pos.y - 0.5 - crate::world::ROAD_Y).abs() < 0.03,

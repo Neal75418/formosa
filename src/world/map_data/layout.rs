@@ -5,18 +5,22 @@ use bevy::prelude::*;
 use super::blocks::{
     fill_frontages, fill_plaza_frontages, forecourt, kept_clear_around, place_anchors, Lot,
 };
+use super::checks::{
+    check_bounds_and_spawn, check_footprints, check_outlines, check_plazas, check_segments,
+};
 use super::file::{
-    FootprintSpec, LandmarkSpec, MapFile, OsmFile, PlazaSpec, RectSpec, RoadAxis, RoadKind,
-    RoadSegmentSpec, RouteSpec,
+    FootprintSpec, LandmarkSpec, MapFile, OsmFile, PlazaSpec, RoadAxis, RoadKind, RoadSegmentSpec,
 };
 use super::geometry::{
     clip_to_roads, grid_for, ground_for, rects_overlap, segment_reaches, segment_rect, walls_for,
     GridSpec, WallBox, FLEE_INSET, JUNCTION_EPSILON, MIN_BUILDING_SIDE,
 };
+use super::lanes::LaneNetwork;
 use super::placement::{street_side, FrontRoad, Side};
 use super::plazas::{
     clip_plaza, disjoint, fill_gaps, outside_of, plaza_frontage_lines, PlazaPiece, MAX_FILL_ROUNDS,
 };
+use super::routes::NpcRoute;
 use super::section::{check_sections, resolve_section, BandKind, Section};
 use super::signals::{CrossingSignal, MidblockSignal};
 use super::surfaces::{find_crossings, road_surfaces, Crossing, Surface};
@@ -53,13 +57,6 @@ pub struct Junction {
 
 /// 路口，與南北向、東西向的路各自搆得到它的路段（`MapLayout::segments` 的索引）
 pub(super) type JunctionReach<'a> = (Junction, [(&'a Street, Vec<usize>); 2]);
-
-/// NPC 車路線：依序經過的點
-#[derive(Debug, Clone, PartialEq)]
-pub struct NpcRoute {
-    pub name: String,
-    pub points: Vec<Vec3>,
-}
 
 /// 一個建築輪廓（已通過讀檔檢查）：x 是世界 X、y 是世界 Z
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +104,8 @@ pub struct MapLayout {
     pub crossing_signals: Vec<CrossingSignal>,
     /// 路段中間的行人穿越號誌
     pub midblock_signals: Vec<MidblockSignal>,
+    /// 車道網
+    pub lanes: LaneNetwork,
     /// NPC 車路線
     pub routes: Vec<NpcRoute>,
     /// 地標：有名字、各有造型的那幾棟
@@ -145,7 +144,11 @@ impl MapLayout {
             Err(reasons) => errors.extend(reasons.into_iter().map(MapError)),
         }
         layout.resolve_signals(osm, &mut errors);
-        layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
+        // 車道網由交會與號誌推出來，那兩樣有錯時先不看路線
+        if errors.is_empty() {
+            layout.lanes = LaneNetwork::new(&layout);
+            layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
+        }
         layout.buildings = layout.resolve_landmarks(&osm.landmarks, &own.landmarks, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
@@ -184,6 +187,7 @@ impl MapLayout {
             signals: Vec::new(),
             crossing_signals: Vec::new(),
             midblock_signals: Vec::new(),
+            lanes: LaneNetwork::default(),
             routes: Vec::new(),
             buildings: Vec::new(),
             street_buildings: Vec::new(),
@@ -318,104 +322,6 @@ impl MapLayout {
         } else {
             Err(format!("「{}」和「{}」沒有交會", ns.name, ew.name))
         }
-    }
-
-    /// 依名稱取 NPC 路線（名稱寫在程式裡，打錯字時在這裡 panic）
-    pub fn route(&self, name: &str) -> &NpcRoute {
-        self.routes
-            .iter()
-            .find(|r| r.name == name)
-            .unwrap_or_else(|| panic!("地圖沒有「{name}」這條 NPC 路線"))
-    }
-
-    fn resolve_routes(&self, specs: &[RouteSpec], errors: &mut Vec<MapError>) -> Vec<NpcRoute> {
-        let mut routes = Vec::new();
-        for (i, spec) in specs.iter().enumerate() {
-            // route() 只回傳第一條同名路線，後面同名的永遠拿不到
-            if let Some(first) = specs[..i].iter().position(|s| s.name == spec.name) {
-                errors.push(MapError(format!(
-                    "NPC 路線 #{i}「{}」：和 #{first} 同名",
-                    spec.name
-                )));
-            }
-            if spec.corners.len() < 2 {
-                errors.push(MapError(format!(
-                    "NPC 路線 #{i}「{}」：至少要兩個轉角",
-                    spec.name
-                )));
-                continue;
-            }
-            let mut points = Vec::new();
-            for (k, corner) in spec.corners.iter().enumerate() {
-                // 先確認方向：車道依欄位套到南北向、東西向的路
-                let resolved = self
-                    .street_on(&corner.ns, RoadAxis::NorthSouth)
-                    .and_then(|ns| Ok((ns, self.street_on(&corner.ew, RoadAxis::EastWest)?)))
-                    .and_then(|(ns, ew)| {
-                        self.junction(&corner.ns, &corner.ew)?;
-                        Ok(Vec3::new(
-                            self.corner_lane(ns, corner.ns_lane, ew)?,
-                            0.0,
-                            self.corner_lane(ew, corner.ew_lane, ns)?,
-                        ))
-                    });
-                match resolved {
-                    Ok(point) => points.push(point),
-                    Err(reason) => errors.push(MapError(format!(
-                        "NPC 路線 #{i}「{}」轉角 #{k}（{}×{}）：{reason}",
-                        spec.name, corner.ns, corner.ew
-                    ))),
-                }
-            }
-            routes.push(NpcRoute {
-                name: spec.name.clone(),
-                points,
-            });
-        }
-        routes
-    }
-
-    /// 路線轉角在 street 上的橫向位置：這條路接到 cross 那個路口的每一段車行段，從路緣數來第 lane 線的中心。
-    /// 數不到，或接進來的兩段算出來不一樣（西寧南路兩段在漢口街口），都回傳原因
-    fn corner_lane(&self, street: &Street, lane: i32, cross: &Street) -> Result<f32, String> {
-        let side = match (street.axis, lane < 0) {
-            (RoadAxis::NorthSouth, true) => "西",
-            (RoadAxis::NorthSouth, false) => "東",
-            (RoadAxis::EastWest, true) => "北",
-            (RoadAxis::EastWest, false) => "南",
-        };
-        if lane == 0 {
-            return Err(format!("「{}」的車道從 ±1 數起，不能是 0", street.name));
-        }
-        let mut found: Option<f32> = None;
-        for (seg, section) in self.segments.iter().zip(&self.sections) {
-            if seg.street != street.name
-                || seg.kind != RoadKind::Asphalt
-                || !segment_reaches(seg.from, seg.to, cross.at, cross.width / 2.0)
-            {
-                continue;
-            }
-            let center = section.lane_center(lane).ok_or_else(|| {
-                format!(
-                    "「{}」（{}～{}）從{side}側的路緣數來沒有第 {} 線",
-                    street.name,
-                    seg.from,
-                    seg.to,
-                    lane.unsigned_abs()
-                )
-            })?;
-            match found {
-                Some(first) if (first - center).abs() > JUNCTION_EPSILON => {
-                    return Err(format!(
-                        "「{}」接到這個路口的兩段，從{side}側數來第 {} 線的位置不一樣（{first}、{center}）",
-                        street.name,
-                        lane.unsigned_abs()
-                    ));
-                }
-                _ => found = Some(center),
-            }
-        }
-        found.ok_or_else(|| format!("「{}」在這個路口沒有車行段", street.name))
     }
 
     /// 一般建築與徒步廣場。優先順序：路＞地標＞廣場＞錨點＞街屋。
@@ -624,146 +530,6 @@ impl MapLayout {
                 front_road: None,
             },
         ))
-    }
-
-    /// 取指定方向的路；名稱不存在或方向不對時回傳原因
-    fn street_on(&self, name: &str, axis: RoadAxis) -> Result<&Street, String> {
-        let street = self
-            .find_street(name)
-            .ok_or_else(|| format!("沒有「{name}」這條路"))?;
-        if street.axis == axis {
-            Ok(street)
-        } else {
-            Err(format!("「{name}」的方向不對"))
-        }
-    }
-}
-
-/// 正的矩形：四個值都是有限數，min 小於 max
-fn is_proper_rect(r: RectSpec) -> bool {
-    let finite = [r.min_x, r.max_x, r.min_z, r.max_z]
-        .iter()
-        .all(|v| v.is_finite());
-    finite && r.min_x < r.max_x && r.min_z < r.max_z
-}
-
-/// 矩形整個在邊界內（含剛好貼著邊界）
-fn inside(r: RectSpec, bounds: RectSpec) -> bool {
-    r.min_x >= bounds.min_x
-        && r.max_x <= bounds.max_x
-        && r.min_z >= bounds.min_z
-        && r.max_z <= bounds.max_z
-}
-
-/// 邊界要是正的矩形、出生點要在邊界內；回傳邊界本身是否有效
-fn check_bounds_and_spawn(osm: &OsmFile, own: &MapFile, errors: &mut Vec<MapError>) -> bool {
-    let b = osm.bounds;
-    if !is_proper_rect(b) {
-        errors.push(MapError(format!(
-            "邊界：min 必須小於 max，四個值都要是有限數（{b:?}）"
-        )));
-        return false;
-    }
-    let (x, z) = own.spawn;
-    if !(b.min_x..=b.max_x).contains(&x) || !(b.min_z..=b.max_z).contains(&z) {
-        errors.push(MapError(format!("出生點 ({x}, {z}) 在邊界外")));
-    }
-    true
-}
-
-/// 每段路的數值、同名路段的一致性；邊界無效時不拿它檢查位置（避免連帶誤報）
-fn check_segments(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
-    let b = osm.bounds;
-    for (i, seg) in osm.roads.iter().enumerate() {
-        let tag = format!("路段 #{i}（{}）", seg.street);
-        // 寫成「不是 A」而不是「是 B」：NaN 的比較都是 false，要落在報錯那一邊
-        if !(seg.from.is_finite() && seg.to.is_finite() && seg.from < seg.to) {
-            errors.push(MapError(format!(
-                "{tag}：起點 {} 必須小於終點 {}（都要是有限數）",
-                seg.from, seg.to
-            )));
-        }
-        if !(seg.width.is_finite() && seg.width > 0.0) {
-            errors.push(MapError(format!(
-                "{tag}：寬度必須大於 0 且是有限數（{}）",
-                seg.width
-            )));
-        }
-        if seg.kind == RoadKind::Pedestrian && seg.oneway.is_some() {
-            errors.push(MapError(format!("{tag}：徒步街不能標單行")));
-        }
-        let (low, high) = match seg.axis {
-            RoadAxis::NorthSouth => (b.min_x, b.max_x),
-            RoadAxis::EastWest => (b.min_z, b.max_z),
-        };
-        if bounds_ok && !(low..=high).contains(&seg.at) {
-            errors.push(MapError(format!("{tag}：位置 {} 在邊界外", seg.at)));
-        }
-        // 跟第一段比：build_streets 採用的就是第一段
-        let first = osm.roads[..i].iter().find(|s| s.street == seg.street);
-        if first.is_some_and(|f| (f.axis, f.at, f.width) != (seg.axis, seg.at, seg.width)) {
-            errors.push(MapError(format!(
-                "{tag}：和同名路段的方向、位置或寬度不一致"
-            )));
-        }
-    }
-}
-
-/// 輪廓要是正的矩形，名稱不能重複（地標用名稱指定輪廓，重複時只找得到第一個）
-fn check_footprints(osm: &OsmFile, errors: &mut Vec<MapError>) {
-    for (i, footprint) in osm.landmarks.iter().enumerate() {
-        let tag = format!("輪廓 #{i}（{}）", footprint.name);
-        if !is_proper_rect(footprint.rect) {
-            errors.push(MapError(format!(
-                "{tag}：min 必須小於 max，四個值都要是有限數（{:?}）",
-                footprint.rect
-            )));
-        }
-        if let Some(first) = osm.landmarks[..i]
-            .iter()
-            .position(|f| f.name == footprint.name)
-        {
-            errors.push(MapError(format!("{tag}：和 #{first} 同名")));
-        }
-    }
-}
-
-/// 建築輪廓：要有編號、矩形要有效、要在邊界內（邊界本身無效時不檢查最後一項）
-fn check_outlines(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
-    let b = osm.bounds;
-    for (i, outline) in osm.buildings.iter().enumerate() {
-        let tag = format!("建築輪廓 #{i}（{}）", outline.id);
-        let r = outline.rect;
-        if outline.id.is_empty() {
-            errors.push(MapError(format!("{tag}：沒有 id")));
-        }
-        if !is_proper_rect(r) {
-            errors.push(MapError(format!(
-                "{tag}：min 必須小於 max，四個值都要是有限數（{r:?}）"
-            )));
-        } else if bounds_ok && !inside(r, b) {
-            errors.push(MapError(format!("{tag}：超出邊界（{r:?}）")));
-        }
-    }
-}
-
-/// 徒步廣場：每個矩形要有效、要在邊界內（邊界本身無效時不檢查），id 不能重複（沿廣場的街屋編號用它）
-fn check_plazas(osm: &OsmFile, bounds_ok: bool, errors: &mut Vec<MapError>) {
-    let b = osm.bounds;
-    for (i, plaza) in osm.plazas.iter().enumerate() {
-        let tag = format!("廣場 #{i}（{}）", plaza.id);
-        if let Some(first) = osm.plazas[..i].iter().position(|p| p.id == plaza.id) {
-            errors.push(MapError(format!("{tag}：和 #{first} 同 id")));
-        }
-        for (k, &r) in plaza.rects.iter().enumerate() {
-            if !is_proper_rect(r) {
-                errors.push(MapError(format!(
-                    "{tag}矩形 #{k}：min 必須小於 max，四個值都要是有限數（{r:?}）"
-                )));
-            } else if bounds_ok && !inside(r, b) {
-                errors.push(MapError(format!("{tag}矩形 #{k}：超出邊界（{r:?}）")));
-            }
-        }
     }
 }
 

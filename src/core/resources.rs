@@ -126,7 +126,7 @@ pub const VEHICLE_COLLISION_GROUPS: CollisionGroups = CollisionGroups::new(
         .union(COLLISION_GROUP_STATIC),
 );
 
-/// 警車的碰撞設定：屬於車輛群組（NPC 車的避障射線、視線判斷都把它當車），和所有東西碰撞
+/// 警車的碰撞設定：屬於車輛群組（視線判斷把它當車），和所有東西碰撞
 pub const POLICE_CAR_COLLISION_GROUPS: CollisionGroups =
     CollisionGroups::new(COLLISION_GROUP_VEHICLE, Group::ALL);
 

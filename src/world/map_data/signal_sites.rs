@@ -1,5 +1,5 @@
 //! 號誌點的幾何：每個「有車開進來的方向」的停止線與燈頭，每一組燈的全紅秒數，斑馬線與標線不畫的範圍。
-//! 都由路網推算，不存。整個路網的標線（車道線加停止線）也在這裡組起來
+//! 都由路網推算，不存
 
 use bevy::prelude::*;
 
@@ -13,9 +13,7 @@ use super::signals::{
     MidblockSignal, MIDBLOCK_HALF_SPAN, STOP_LINE_GAP, STOP_LINE_WIDTH, ZEBRA_DEPTH,
     ZEBRA_STRIPE_GAP, ZEBRA_STRIPE_WIDTH,
 };
-use super::surfaces::{
-    lane_markings, Marking, MarkingColor, EDGE_LINE_INSET, YELLOW_LINE_OFFSET, YELLOW_LINE_WIDTH,
-};
+use super::surfaces::{EDGE_LINE_INSET, YELLOW_LINE_OFFSET, YELLOW_LINE_WIDTH};
 
 /// 路口的停止線上游邊（車頭該停的地方）離交會路路緣的距離：斑馬線、間隔、停止線
 pub const STOP_LINE_SETBACK: f32 = ZEBRA_DEPTH + STOP_LINE_GAP + STOP_LINE_WIDTH;
@@ -159,28 +157,15 @@ impl Approach {
         (self.stop_at - along) * along_sign(self.heading)
     }
 
-    /// p（x 是世界 X、y 是世界 Z）的橫向座標落在某一段停止線的範圍內，兩端各放寬 slack
-    pub fn covers(&self, p: Vec2, slack: f32) -> bool {
+    /// p（x 是世界 X、y 是世界 Z）的橫向座標落在某一段停止線的範圍內
+    pub fn covers(&self, p: Vec2) -> bool {
         let across = match axis_of(self.heading) {
             RoadAxis::NorthSouth => p.x,
             RoadAxis::EastWest => p.y,
         };
         self.stop_spans
             .iter()
-            .any(|&(from, to)| (from - slack..=to + slack).contains(&across))
-    }
-}
-
-impl SignalSite {
-    /// p（x 是世界 X、y 是世界 Z）的橫向座標落在 heading 那個軸向的路上：這個號誌點同一軸向每一個方向的
-    /// 停止線範圍（兩端各放寬 slack），不分是哪一個方向的那一半。兩個方向都有來車時就是整條路的車行道；
-    /// 雙向路只有一個方向開進來時只到那一半（西寧南路×漢口街的北段：南段是往南的單行道，沒有往北的線）
-    pub fn road_covers(&self, heading: Side, p: Vec2, slack: f32) -> bool {
-        let axis = axis_of(heading);
-        self.approaches
-            .iter()
-            .filter(|a| axis_of(a.heading) == axis)
-            .any(|a| a.covers(p, slack))
+            .any(|&(from, to)| (from..=to).contains(&across))
     }
 }
 
@@ -218,7 +203,7 @@ struct HeadSpot {
 }
 
 /// 往 heading 開時沿路座標變大是 +1、變小是 −1
-fn along_sign(heading: Side) -> f32 {
+pub(super) fn along_sign(heading: Side) -> f32 {
     match heading {
         Side::South | Side::East => 1.0,
         Side::North | Side::West => -1.0,
@@ -226,7 +211,7 @@ fn along_sign(heading: Side) -> f32 {
 }
 
 /// 往 heading 開的車走哪一個方向的路
-fn axis_of(heading: Side) -> RoadAxis {
+pub(super) fn axis_of(heading: Side) -> RoadAxis {
     match heading {
         Side::North | Side::South => RoadAxis::NorthSouth,
         Side::West | Side::East => RoadAxis::EastWest,
@@ -243,7 +228,7 @@ fn flow_of(heading: Side) -> OneWay {
 }
 
 /// 往 heading 開時右手邊在橫向座標大的那一側是 +1：往北的右手邊是東、往東的右手邊是南
-fn right_sign(heading: Side) -> f32 {
+pub(super) fn right_sign(heading: Side) -> f32 {
     match heading {
         Side::North | Side::East => 1.0,
         Side::South | Side::West => -1.0,
@@ -251,7 +236,7 @@ fn right_sign(heading: Side) -> f32 {
 }
 
 /// 沿路座標、橫向座標換成平面上的點（x 是世界 X、y 是世界 Z）
-fn point(axis: RoadAxis, along: f32, across: f32) -> Vec2 {
+pub(super) fn point(axis: RoadAxis, along: f32, across: f32) -> Vec2 {
     match axis {
         RoadAxis::NorthSouth => Vec2::new(across, along),
         RoadAxis::EastWest => Vec2::new(along, across),
@@ -312,37 +297,6 @@ fn stop_spans(section: &Section, flow: OneWay) -> Vec<(f32, f32)> {
 }
 
 impl MapLayout {
-    /// 整個路網的標線：車道線、雙黃線、邊線（號誌點的斑馬線到停止線之間整個路寬不畫），加上停止線。
-    /// 不畫的範圍套到那條路上同一個方向、同一條中線的每一段：路段中間的號誌在路段接縫旁時也切得到
-    pub fn lane_markings(&self) -> Vec<Marking> {
-        let sites = self.signal_sites();
-        let gaps: Vec<(usize, (f32, f32))> = sites
-            .iter()
-            .flat_map(|site| &site.gaps)
-            .flat_map(|gap| {
-                self.segments
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, seg)| {
-                        seg.axis == gap.axis && (seg.at - gap.road_at).abs() < JUNCTION_EPSILON
-                    })
-                    .map(|(i, _)| (i, gap.along))
-            })
-            .collect();
-        let mut markings = lane_markings(&self.segments, &self.sections, &self.crossings, &gaps);
-        markings.extend(
-            sites
-                .iter()
-                .flat_map(|site| &site.approaches)
-                .flat_map(Approach::stop_lines)
-                .map(|rect| Marking {
-                    rect,
-                    color: MarkingColor::White,
-                }),
-        );
-        markings
-    }
-
     /// 每一個號誌點（路口、行人穿越、路段中間，依序）的幾何
     pub fn signal_sites(&self) -> Vec<SignalSite> {
         let fixtures: Vec<Vec2> = [

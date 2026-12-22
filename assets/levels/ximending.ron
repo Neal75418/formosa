@@ -25,53 +25,32 @@
         (street: "峨嵋街", sidewalk: Some(2.0)),
         (street: "成都路", sidewalk: Some(3.0)),
     ],
-    // NPC 車路線：依序經過的轉角。車道是從路緣數來第幾線（取那一線的中心）：負的從西或北側的路緣數、
-    // 正的從東或南側數；單行的路數得到整條的車道，雙向的路只數得到那一個方向的，中華路跳過分隔島
-    // 照真實的單行方向排：漢口街往東、成都路往西、西寧南路往南、昆明街往北、峨嵋街西段往東
-    // 車從第一個轉角出發，五條的第一個轉角要錯開，開場時車才不會疊在一起。
-    // 右轉的路線走從右側路緣數來的第二線：NPC 車離轉角 5 m 就換下一個目標，停在這個範圍邊上再起步、或轉彎時
-    // 一直被前面的車煞住，會幾乎原地轉過去，之後沿著往彎內偏最多約 5 m 的線開，走第一線時車身會切進街廓。
-    // 例外是東環的中華路側車道（人行道 17.25 m）和東環的成都路（東段每個方向只有一線，西段的轉角要和它對齊；
-    // 右轉進東段那個角量到剛好不出界）。
-    // 在同一條路上迴轉的路線只排在中華路（寬 78.5 m）：康定路（15.5 m）NPC 車轉不過來，會開出路外。
-    // 中華路的中央分隔島只在交叉路的車行道範圍內斷開；全速迴轉時車會越過換目標的點往前衝 7.2～7.5 m，
-    // 漢口街口的迴轉點在開口正中間，成都路口取靠近來車的北側那一線，車身中心才不會壓上分隔島（晴天量的）
-    // （成都路口在迴轉中被煞住時仍會越過開口北緣，怎麼選車道都避不開，見 docs/known-issues.md）
+    // NPC 車路線：從一條路往一個方向出發，依序在哪個路口往哪轉（中間經過的路口直行），最後回到起點。
+    // 走哪一線由程式決定：右轉從最外側、迴轉從最內側。迴轉（Back）只有中華路可以：兩個方向之間要隔著分隔島
     npc_routes: [
-        // 漢口街往東 → 中華路往南 → 成都路往西 → 昆明街往北
-        (name: "東環", corners: [
-            (ns: "昆明街", ns_lane: 2, ew: "漢口街", ew_lane: 2),
-            (ns: "中華路", ns_lane: -1, ew: "漢口街", ew_lane: 2),
-            (ns: "中華路", ns_lane: -1, ew: "成都路", ew_lane: -1),
-            (ns: "昆明街", ns_lane: 2, ew: "成都路", ew_lane: -1),
+        // 昆明街往北 → 漢口街往東 → 中華路往南（慢車道）→ 成都路往西
+        (name: "東環", start: (street: "昆明街", heading: North), turns: [
+            (at: "漢口街", turn: Right), (at: "中華路", turn: Right),
+            (at: "成都路", turn: Right), (at: "昆明街", turn: Right),
         ]),
-        // 漢口街往東 → 西寧南路往南 → 成都路往西 → 康定路往北
-        (name: "西環", corners: [
-            (ns: "康定路", ns_lane: 2, ew: "漢口街", ew_lane: 2),
-            (ns: "西寧南路", ns_lane: -2, ew: "漢口街", ew_lane: 2),
-            (ns: "西寧南路", ns_lane: -2, ew: "成都路", ew_lane: -2),
-            (ns: "康定路", ns_lane: 2, ew: "成都路", ew_lane: -2),
+        // 康定路往北 → 漢口街往東 → 西寧南路往南 → 成都路往西
+        (name: "西環", start: (street: "康定路", heading: North), turns: [
+            (at: "漢口街", turn: Right), (at: "西寧南路", turn: Right),
+            (at: "成都路", turn: Right), (at: "康定路", turn: Right),
         ]),
-        // 中華路雙向：東側主車道往北、西側主車道往南（主車道的中間那一線），兩端迴轉
-        (name: "中華路", corners: [
-            (ns: "中華路", ns_lane: 4, ew: "成都路", ew_lane: -1),
-            (ns: "中華路", ns_lane: 4, ew: "漢口街", ew_lane: 2),
-            (ns: "中華路", ns_lane: -4, ew: "漢口街", ew_lane: 2),
-            (ns: "中華路", ns_lane: -4, ew: "成都路", ew_lane: -1),
+        // 中華路快車道往返，兩端迴轉
+        (name: "中華路", start: (street: "中華路", heading: South), turns: [
+            (at: "成都路", turn: Back), (at: "漢口街", turn: Back),
         ]),
         // 峨嵋街往東 → 西寧南路往南 → 成都路往西 → 康定路往北
-        (name: "峨嵋環", corners: [
-            (ns: "康定路", ns_lane: 2, ew: "峨嵋街", ew_lane: 2),
-            (ns: "西寧南路", ns_lane: -2, ew: "峨嵋街", ew_lane: 2),
-            (ns: "西寧南路", ns_lane: -2, ew: "成都路", ew_lane: -2),
-            (ns: "康定路", ns_lane: 2, ew: "成都路", ew_lane: -2),
+        (name: "峨嵋環", start: (street: "峨嵋街", heading: East), turns: [
+            (at: "西寧南路", turn: Right), (at: "成都路", turn: Right),
+            (at: "康定路", turn: Right), (at: "峨嵋街", turn: Right),
         ]),
         // 成都路往西 → 昆明街往北 → 漢口街往東 → 西寧南路往南
-        (name: "內環", corners: [
-            (ns: "西寧南路", ns_lane: -2, ew: "成都路", ew_lane: -2),
-            (ns: "昆明街", ns_lane: 2, ew: "成都路", ew_lane: -2),
-            (ns: "昆明街", ns_lane: 2, ew: "漢口街", ew_lane: 2),
-            (ns: "西寧南路", ns_lane: -2, ew: "漢口街", ew_lane: 2),
+        (name: "內環", start: (street: "成都路", heading: West), turns: [
+            (at: "昆明街", turn: Right), (at: "漢口街", turn: Right),
+            (at: "西寧南路", turn: Right), (at: "成都路", turn: Right),
         ]),
     ],
     // 要蓋出來的地標：footprint 是 ximending_osm.ron 裡的輪廓名稱，name 是遊戲裡的名稱。

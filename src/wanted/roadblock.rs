@@ -15,6 +15,7 @@ use crate::ai::AiMovement;
 use crate::combat::{DamageEvent, DamageSource, Health, HitReaction};
 use crate::core::GameState;
 use crate::player::Player;
+use crate::world::TrafficObstacle;
 
 #[allow(clippy::wildcard_imports)]
 use super::components::*;
@@ -329,6 +330,7 @@ fn spawn_roadblock(
                 },
                 RigidBody::Fixed,
                 Collider::cuboid(1.5, 0.5, 0.15),
+                TrafficObstacle,
             ))
             .id();
 

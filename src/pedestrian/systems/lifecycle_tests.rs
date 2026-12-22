@@ -221,6 +221,8 @@ fn a_pedestrian_spawns_with_feet_and_collider_on_the_ground() {
         })
         .next()
         .expect("有行人");
+    // NPC 車會讓路人
+    assert!(crate::vehicle::seen_by_npc_cars(world).contains(&root));
     // 腳底：行人身上所有 mesh 的最低點
     let meshes = world.resource::<Assets<Mesh>>();
     let mut lowest = f32::INFINITY;

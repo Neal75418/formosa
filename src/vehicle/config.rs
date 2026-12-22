@@ -10,7 +10,6 @@ pub struct VehicleConfig {
     pub weather: VehicleWeatherConfig,
     pub physics: VehiclePhysicsConfig,
     pub input: VehicleInputConfig,
-    pub npc: NpcDrivingConfig,
 }
 
 /// 天氣效果參數組（牽引力或操控力共用結構）
@@ -280,65 +279,6 @@ impl Default for VehicleInputConfig {
     fn default() -> Self {
         Self {
             steer_input_deadzone: 0.01,
-        }
-    }
-}
-
-/// NPC 駕駛行為配置
-#[derive(Debug, Clone, Reflect)]
-pub struct NpcDrivingConfig {
-    /// 障礙物檢測射線離地面的高度
-    pub obstacle_check_height: f32,
-    /// 障礙物檢測最大距離
-    pub obstacle_max_distance: f32,
-    /// 側向障礙物檢測最大距離
-    pub obstacle_side_max_distance: f32,
-    /// 太近需要倒車的距離
-    pub obstacle_too_close_distance: f32,
-    /// 需要煞車的距離
-    pub obstacle_brake_distance: f32,
-    /// 側向煞車距離
-    pub obstacle_side_brake_distance: f32,
-    /// 航點到達距離
-    pub waypoint_arrival_distance: f32,
-    /// 航點到達距離平方 (computed)
-    pub waypoint_arrival_distance_sq: f32,
-    /// NPC 巡航時車速的上限：極速的幾成（汽車極速每小時 126 km，四成是 50 km）。
-    /// 在西門町的五條路線上量到：四成時過彎都留在車行道上，四成五起會跨上人行道
-    pub cruising_speed_ratio: f32,
-
-    // === 卡住/倒車偵測（從 systems.rs 提取的 magic numbers）===
-    /// 卡住判定速度閾值
-    pub stuck_speed_threshold: f32,
-    /// 卡住計時器超時（秒）
-    pub stuck_timeout: f32,
-    /// 倒車超時（秒）
-    pub reverse_timeout: f32,
-    /// 轉向 P 控制增益
-    pub steering_p_gain: f32,
-    /// 障礙物射線前方偏移
-    pub ray_forward_offset: f32,
-}
-
-impl Default for NpcDrivingConfig {
-    fn default() -> Self {
-        Self {
-            obstacle_check_height: 1.0,
-            obstacle_max_distance: 8.0,
-            obstacle_side_max_distance: 4.5,
-            obstacle_too_close_distance: 4.0,
-            obstacle_brake_distance: 8.0,
-            obstacle_side_brake_distance: 2.5,
-            waypoint_arrival_distance: 5.0,
-            waypoint_arrival_distance_sq: 25.0,
-            cruising_speed_ratio: 0.4,
-
-            // 卡住/倒車偵測
-            stuck_speed_threshold: 1.0,
-            stuck_timeout: 2.0,
-            reverse_timeout: 3.0,
-            steering_p_gain: 2.0,
-            ray_forward_offset: 2.0,
         }
     }
 }

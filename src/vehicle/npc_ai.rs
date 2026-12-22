@@ -1,540 +1,598 @@
-//! NPC 車輛 AI 駕駛系統
+//! NPC 車的駕駛：沿車道網開。每幀決定加速度與轉向，再照著移動
 
-use super::npc_signals::{follow_stop_curve, heed_signals, CurveControl};
+use std::collections::HashMap;
+
+use bevy::prelude::*;
+use bevy_rapier3d::prelude::{Collider, ColliderDisabled, KinematicCharacterController, Velocity};
+
+use super::npc_ahead::Ahead;
+use super::npc_beside::{after_you, entering, Entering};
+use super::npc_control::{
+    cornering_speed, tightest_radius, yaw_rate, Limit, COMFORT_BRAKE, MIN_TURN_CIRCLE,
+};
+use super::npc_obstacles::{
+    change_length, contact, obstacle_gap, plan_change, room_ahead, Body, Mover,
+    STOP_AIM_BEFORE_LINE,
+};
+use super::npc_signals::stop_line_ahead;
+use super::npc_stuck::{goes_first, STANDSTILL};
 use super::vehicle_physics::{
-    apply_vehicle_motion_physics, full_brake_decel, get_weather_factor, speed_turn_factor,
-    VehicleDynamicsModifiers, VehiclePhysicsFrame, BRAKE_TO_REVERSE_SPEED,
+    full_brake_decel, full_throttle_accel, get_weather_factor, speed_turn_factor,
+    VehicleDynamicsModifiers,
 };
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::core::math::rapier_real_to_f32;
-use crate::core::{WeatherState, COLLISION_GROUP_CHARACTER, COLLISION_GROUP_VEHICLE};
-use crate::world::{Building, MapBounds, RoadsideFixture, RooftopShed};
-use bevy::prelude::*;
-use bevy_rapier3d::prelude::{Real as RapierReal, *};
+use crate::core::WeatherState;
+use crate::world::{LaneNetwork, MapBounds, MapLayout, PathPoint, TrafficObstacle, Turn, ROAD_Y};
 
-// ============================================================================
-// NPC 車輛 AI 駕駛系統
-// ============================================================================
+/// 排在 NPC 車後面停下時，離它的車尾多遠（公尺）
+const QUEUE_GAP: f32 = 2.0;
 
-/// 避障射線的碰撞群組：以車的身分，只找車和角色群組的成員
-pub const OBSTACLE_RAY_GROUPS: CollisionGroups = CollisionGroups::new(
-    COLLISION_GROUP_VEHICLE,
-    COLLISION_GROUP_VEHICLE.union(COLLISION_GROUP_CHARACTER),
+/// 跟車的反應時間（秒）
+const FOLLOW_TIME: f32 = 1.0;
+
+/// 為了路線換車道時，橫移的半徑至少這麼大（公尺）：再小車身會斜得快橫過來，寧可不換、照這一線並排跟著轉
+const ROUTE_CHANGE_RADIUS: f32 = 5.0;
+
+/// 路線要換車道卻還沒換成：在來不及換的前這麼遠（公尺），先慢到用 `ROUTE_CHANGE_RADIUS` 換得過去的車速，
+/// 讓旁邊並排的車先走，空檔才會出來；要連換幾線時，每一線都留這麼多
+const HURRY_BEFORE: f32 = 5.0;
+
+/// 停在不是 NPC 車的東西後面這麼久（秒），就換到旁邊的車道繞過去
+const BYPASS_AFTER: f32 = 2.0;
+
+/// 比照常煞停的距離再多看這麼遠（公尺）
+const SIGHT_MARGIN: f32 = 5.0;
+
+/// 比路面高這麼多以上的東西（天橋、屋頂上的人）不擋車（公尺）
+const OVERHEAD: f32 = 2.0;
+
+/// 巡航的車速（m/s）：汽車、計程車照市區道路的速限每小時 50 km，公車慢一點
+fn cruise_speed(vehicle_type: VehicleType) -> f32 {
+    match vehicle_type {
+        VehicleType::Bus => 11.0,
+        VehicleType::Car | VehicleType::Taxi | VehicleType::Scooter => 14.0,
+    }
+}
+
+/// 路上的一個東西
+#[derive(Clone, Copy)]
+struct RoadUser {
+    entity: Entity,
+    body: Body,
+    /// NPC 車的話，它要往哪裡去
+    npc: Option<Heading>,
+}
+
+/// 別的 NPC 車要往哪裡去
+#[derive(Clone, Copy)]
+struct Heading {
+    /// 正在換過去的車道段
+    changing_to: Option<usize>,
+    /// 正要開進的路口
+    entering: Option<Entering>,
+}
+
+impl RoadUser {
+    /// 換車道前要看的地方：它自己，和它正要換過去的那一線上同一個位置，免得兩台同時擠進同一線
+    fn takes(&self, lanes: &LaneNetwork) -> impl Iterator<Item = Body> {
+        let there = self.npc.and_then(|npc| npc.changing_to).map(|to| {
+            let path = &lanes.strips[to].path;
+            let on = path.at(path.project(self.body.pos).0);
+            Body {
+                pos: on.pos,
+                heading: on.heading,
+                velocity: on.heading * self.body.velocity.length(),
+                ..self.body
+            }
+        });
+        std::iter::once(self.body).chain(there)
+    }
+}
+
+/// 前面擋著的一個東西，和它給的限制：在 `Limit::distance` 那裡最多跟它一樣快
+struct Blocking {
+    user: RoadUser,
+    limit: Limit,
+}
+
+/// 車、人、路障：NPC 車要讓的東西。碰撞體關掉的（車上的玩家）不算
+type InTheWay = (
+    Or<(
+        With<Vehicle>,
+        With<KinematicCharacterController>,
+        With<TrafficObstacle>,
+    )>,
+    Without<ColliderDisabled>,
 );
 
-/// 避障射線另外排除的東西：建築（含頂樓加蓋）與路邊固定物沒設碰撞群組（預設屬於所有群組），群組擋不掉。
-/// 不改它們的群組，是因為屍體與布娃娃只和角色、布娃娃群組碰撞，靠它們屬於所有群組才擋得住
-pub type IgnoredByObstacleRays = Or<(With<Building>, With<RooftopShed>, With<RoadsideFixture>)>;
-
-#[derive(Clone, Copy)]
-enum ObstacleHitKind {
-    Front,
-    Side,
-}
-
-#[derive(Clone, Copy)]
-struct ObstacleHit {
-    distance: f32,
-    kind: ObstacleHitKind,
-}
-
-/// 檢查前方是否有障礙物（人或車）
-fn check_obstacle(
-    vehicle_transform: &Transform,
-    vehicle_entity: Entity,
-    ignored: &Query<(), IgnoredByObstacleRays>,
-    rapier_context: &ReadRapierContext,
-    config: &NpcDrivingConfig,
-) -> Option<ObstacleHit> {
-    let rapier = rapier_context.single().ok()?;
-    let vehicle_pos = vehicle_transform.translation;
-    let vehicle_forward = vehicle_transform.forward().as_vec3();
-    // 射線的高度以地面為基準，不跟著車身中心走：每種車的車身中心高度不同，站著的人碰撞體頂端離地 1.4 m 以上
-    let ray_origin = Vec3::new(
-        vehicle_pos.x,
-        crate::world::ROAD_Y + config.obstacle_check_height,
-        vehicle_pos.z,
-    ) + vehicle_forward * config.ray_forward_offset;
-
-    // 射線只偵測車和人，不看靜態的東西和建築：車照路線開，轉彎時射線會掃到路邊的牆，
-    // 而煞車狀態不會自己解除，一煞就永遠停在那裡
-    let max_toi = config.obstacle_max_distance;
-    let solid = true;
-    let not_ignored = |entity: Entity| !ignored.contains(entity);
-    let groups = QueryFilter::new()
-        .groups(OBSTACLE_RAY_GROUPS)
-        .exclude_collider(vehicle_entity)
-        .predicate(&not_ignored);
-
-    if let Some((_entity, toi)) = rapier.cast_ray(
-        ray_origin,
-        vehicle_forward,
-        max_toi as RapierReal,
-        solid,
-        groups,
-    ) {
-        return Some(ObstacleHit {
-            distance: rapier_real_to_f32(toi),
-            kind: ObstacleHitKind::Front,
-        });
-    }
-
-    // 側向射線（避免路邊擦撞）
-    let side_offset = 0.8;
-    for side in [-1.0, 1.0] {
-        let side_origin = ray_origin + vehicle_transform.right().as_vec3() * side * side_offset;
-        // 稍微內縮射線角度
-        let ray_dir =
-            (vehicle_forward + vehicle_transform.right().as_vec3() * side * -0.2).normalize();
-
-        if let Some((_entity, toi)) = rapier.cast_ray(
-            side_origin,
-            ray_dir,
-            config.obstacle_side_max_distance as RapierReal,
-            solid,
-            groups,
-        ) {
-            let distance = rapier_real_to_f32(toi);
-            if distance <= config.obstacle_side_brake_distance {
-                return Some(ObstacleHit {
-                    distance,
-                    kind: ObstacleHitKind::Side,
-                });
-            }
-        }
-    }
-
-    None
-}
-
-/// 根據障礙物更新 NPC 狀態
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn update_npc_state_from_obstacle(
-    npc: &mut NpcVehicle,
+/// 碰撞體在平面上佔的長方形；整個在 `OVERHEAD` 以上的是 None。
+/// 車速：物理帶著走的車（警車、玩家的車）看剛體的速度，其餘的車看 `Vehicle`，人與路障當成不動
+fn body_of(
     transform: &Transform,
-    vehicle: &Vehicle,
-    input: &mut VehicleInput,
-    vehicle_entity: Entity,
-    ignored: &Query<(), IgnoredByObstacleRays>,
-    rapier_context: &ReadRapierContext,
-    dt: f32,
-    config: &NpcDrivingConfig,
-) {
-    if let Some(hit) = check_obstacle(transform, vehicle_entity, ignored, rapier_context, config) {
-        npc.stuck_timer += dt; // 只在有障礙物時累加
-        let (new_state, reset_timer) =
-            determine_npc_reaction(hit, vehicle.current_speed, npc.stuck_timer, config);
-        npc.state = new_state;
-        if reset_timer {
-            npc.stuck_timer = 0.0;
-        }
+    collider: &Collider,
+    vehicle: Option<&Vehicle>,
+    velocity: Option<&Velocity>,
+) -> Option<Body> {
+    let aabb = collider.raw.compute_local_aabb();
+    if transform.translation.y + aabb.mins.y > ROAD_Y + OVERHEAD {
+        return None;
+    }
+    let half = aabb.half_extents();
+    let forward = transform.forward();
+    let heading = Vec2::new(forward.x, forward.z).normalize_or(Vec2::NEG_Y);
+    Some(Body {
+        pos: transform.translation.xz(),
+        heading,
+        half: Vec2::new(half.x, half.z),
+        velocity: match (vehicle, velocity) {
+            (Some(_), Some(velocity)) => velocity.linvel.xz(),
+            (Some(vehicle), None) => heading * vehicle.current_speed,
+            (None, _) => Vec2::ZERO,
+        },
+    })
+}
 
-        // === 避障轉向：遇到前方障礙物時嘗試繞行 ===
-        if matches!(hit.kind, ObstacleHitKind::Front)
-            && hit.distance < config.obstacle_brake_distance
-        {
-            // 基於車輛位置生成一致的轉向方向（避免來回抖動）
-            let pos_hash = (transform.translation.x * 1000.0) as i32;
-            let turn_direction = if pos_hash % 2 == 0 { 1.0 } else { -1.0 };
+/// 一台車這一幀的能力，天氣、改裝、爆胎都算進去
+struct Ability<'a> {
+    vehicle: &'a Vehicle,
+    steering: &'a VehicleSteering,
+    config: &'a VehicleConfig,
+    traction: f32,
+    handling: f32,
+    max_speed: f32,
+    full_brake: f32,
+    full_throttle: f32,
+}
 
-            // 距離越近，轉向越急
-            let urgency = 1.0 - (hit.distance / config.obstacle_brake_distance).clamp(0.0, 1.0);
-            input.steer_input = turn_direction * urgency * 0.8;
-        }
-    } else {
-        npc.state = NpcState::Cruising;
-        npc.stuck_timer = 0.0; // 無障礙物時歸零
+impl Ability<'_> {
+    /// 車速 speed 時最大的轉向角速度（rad/s）
+    fn max_yaw_rate(&self, speed: f32) -> f32 {
+        let ratio = (speed / self.vehicle.max_speed).clamp(0.0, 1.0);
+        let low = self.config.physics.torque_low_speed_ratio;
+        let factor = speed_turn_factor(ratio, low, self.steering.high_speed_turn_factor);
+        self.vehicle.turn_speed * self.steering.handling * self.handling * factor
+    }
+
+    /// 半徑 radius 的彎開多快
+    fn cornering_speed(&self, radius: f32) -> f32 {
+        cornering_speed(radius, self.traction, |v| self.max_yaw_rate(v))
+    }
+
+    /// 現在這個車速不用先減速就轉得過去的最小半徑
+    fn tightest_radius(&self) -> f32 {
+        let speed = self.vehicle.current_speed;
+        tightest_radius(speed, self.traction, |v| self.max_yaw_rate(v)).max(MIN_TURN_CIRCLE)
     }
 }
 
-fn determine_npc_reaction(
-    hit: ObstacleHit,
-    current_speed: f32,
-    stuck_timer: f32,
-    config: &NpcDrivingConfig,
-) -> (NpcState, bool) {
-    match hit.kind {
-        ObstacleHitKind::Side => {
-            if hit.distance < config.obstacle_side_brake_distance {
-                (NpcState::Braking, false)
-            } else {
-                (NpcState::Cruising, false)
-            }
-        }
-        ObstacleHitKind::Front => {
-            if hit.distance < config.obstacle_too_close_distance {
-                // Too close, check if stuck
-                if current_speed < config.stuck_speed_threshold {
-                    if stuck_timer > config.stuck_timeout {
-                        (NpcState::Reversing, true)
-                    } else {
-                        (NpcState::Stopped, false)
-                    }
-                } else {
-                    (NpcState::Braking, false)
-                }
-            } else if hit.distance < config.obstacle_brake_distance {
-                (NpcState::Braking, false)
-            } else {
-                (NpcState::Cruising, false)
-            }
-        }
+/// 讀一台車的能力要的組件
+type AbilityParts<'a> = (
+    &'a Vehicle,
+    &'a VehiclePowerBand,
+    &'a VehicleBraking,
+    &'a VehicleSteering,
+    Option<&'a VehicleModifications>,
+    Option<&'a TireDamage>,
+);
+
+fn ability<'a>(
+    (vehicle, power_band, braking, steering, mods, tires): AbilityParts<'a>,
+    weather: &WeatherState,
+    config: &'a VehicleConfig,
+) -> Ability<'a> {
+    let modifiers = VehicleDynamicsModifiers::new(mods, None, tires);
+    let traction =
+        get_weather_factor(weather, &config.weather.traction_params()) * modifiers.traction;
+    let handling = get_weather_factor(weather, &config.weather.handling_params())
+        * mods.map_or(1.0, |m| m.suspension.multiplier())
+        * tires.map_or(1.0, |t| 1.0 - t.handling_penalty);
+    Ability {
+        vehicle,
+        steering,
+        config,
+        traction,
+        handling,
+        max_speed: vehicle.max_speed * modifiers.speed,
+        full_brake: full_brake_decel(braking, &modifiers, traction),
+        full_throttle: full_throttle_accel(
+            vehicle,
+            power_band,
+            &config.physics,
+            &modifiers,
+            traction,
+        ),
     }
 }
 
-/// 導航至下一個航點
-fn navigate_to_waypoint(
-    npc: &mut NpcVehicle,
-    transform: &Transform,
-    input: &mut VehicleInput,
-    config: &NpcDrivingConfig,
-) {
-    if npc.waypoints.is_empty() {
-        return;
-    }
-
-    let mut target = npc.waypoints[npc.current_wp_index];
-    let dist_sq = transform.translation.distance_squared(target);
-
-    if dist_sq < config.waypoint_arrival_distance_sq {
-        npc.current_wp_index = (npc.current_wp_index + 1) % npc.waypoints.len();
-        target = npc.waypoints[npc.current_wp_index];
-    }
-
-    // 計算轉向
-    let to_target = target - transform.translation;
-    if to_target.length_squared() < 1e-6 {
-        input.steer_input = 0.0;
-        return;
-    }
-    let target_dir = to_target.normalize();
-    let forward = transform.forward().as_vec3();
-    let right = transform.right().as_vec3();
-
-    let dot = forward.dot(target_dir);
-    let cross = right.dot(target_dir);
-
-    // 簡單的 P 控制器。轉向輸入是正的往左、負的往右（和玩家開車的 A／D 一樣），
-    // 目標在右邊（cross 是正的）時要給負值
-    let steer = -cross * config.steering_p_gain;
-    input.steer_input = steer.clamp(-1.0, 1.0);
-
-    // 如果角度過大，減速
-    if dot < 0.5 {
-        input.throttle_input = 0.5;
-    } else {
-        input.throttle_input = 1.0;
-    }
-}
-
-fn handle_cruising_state(
-    npc: &mut NpcVehicle,
-    transform: &mut Transform,
-    input: &mut VehicleInput,
-    vehicle: &Vehicle,
-    _dt: f32,
-    config: &NpcDrivingConfig,
-) {
-    navigate_to_waypoint(npc, transform, input, config);
-    // 油門最多踩七成（轉彎時導航給的五成照舊）；到了巡航速度就鬆開
-    input.throttle_input = input.throttle_input.min(0.7);
-    if vehicle.current_speed > vehicle.max_speed * config.cruising_speed_ratio {
-        input.throttle_input = 0.0;
-    }
-    input.brake_input = 0.0;
-}
-
-/// 煞到停（轉向不動）：車還在往前走就踩煞車，慢到煞車會變成倒車的速度就放開，讓車自己滑停。
-/// 一直踩著的話，車停下來之後會往後退
-fn brake_to_a_stop(vehicle: &Vehicle, input: &mut VehicleInput) {
-    input.throttle_input = 0.0;
-    input.brake_input = if vehicle.current_speed > BRAKE_TO_REVERSE_SPEED {
-        1.0
-    } else {
-        0.0
-    };
-}
-
-fn handle_reversing_state(
-    npc: &mut NpcVehicle,
-    _transform: &mut Transform,
-    input: &mut VehicleInput,
-    _dt: f32,
-    config: &VehicleConfig,
-) {
-    input.throttle_input = 0.0;
-    input.brake_input = 1.0; // 倒車
-                             // 倒車時反向打輪
-    input.steer_input = -input.steer_input;
-
-    if npc.stuck_timer > config.npc.reverse_timeout {
-        npc.state = NpcState::Cruising;
-        npc.stuck_timer = 0.0;
-    }
-}
-
-/// NPC 車輛 AI：每 0.2 秒用射線看前方障礙物，每幀看號誌（避障中的車不看），再照狀態決定油門、煞車、轉向
+/// 每幀決定每台 NPC 車的加速度與轉向：沿車道網前進，照彎道、停止線、前面的車與人減速，路線要轉彎時先換到能轉的車道
 #[allow(clippy::type_complexity)]
 pub fn npc_vehicle_ai(
     time: Res<Time>,
-    rapier_context: ReadRapierContext,
-    mut npc_query: Query<(
+    layout: Res<MapLayout>,
+    network: Res<SignalNetwork>,
+    weather: Res<WeatherState>,
+    config: Res<VehicleConfig>,
+    road_users: Query<
+        (
+            Entity,
+            &Transform,
+            &Collider,
+            Option<&Vehicle>,
+            Option<&Velocity>,
+        ),
+        InTheWay,
+    >,
+    mut cars: Query<(
         Entity,
-        &mut Transform,
-        &mut Vehicle,
-        &VehicleBraking,
-        &mut VehicleInput,
+        &Transform,
         &mut NpcVehicle,
+        &Vehicle,
+        &VehiclePowerBand,
+        &VehicleBraking,
+        &VehicleSteering,
         Option<&VehicleModifications>,
         Option<&TireDamage>,
     )>,
-    network: Res<SignalNetwork>,
-    weather: Res<WeatherState>,
-    ignored: Query<(), IgnoredByObstacleRays>,
-    config: Res<VehicleConfig>,
 ) {
     let dt = time.delta_secs();
-    let Ok(_rapier) = rapier_context.single() else {
+    if dt <= 0.0 {
         return;
+    }
+    let changing_to = |npc: &NpcVehicle| match npc.track {
+        Track::Change { to, .. } => Some(to),
+        Track::Strip(_) | Track::Link(_) => None,
     };
-
-    for (entity, mut transform, vehicle, braking, mut input, mut npc, mods, tire_damage) in
-        &mut npc_query
-    {
-        // 定期檢查前方障礙物
-        npc.check_timer.tick(time.delta());
-        if npc.check_timer.just_finished() {
-            update_npc_state_from_obstacle(
-                &mut npc,
-                &transform,
-                &vehicle,
-                &mut input,
+    let headed = |(car, transform, npc, vehicle): (Entity, &Transform, &NpcVehicle, &Vehicle)| {
+        let pos = transform.translation.xz();
+        // 被擋著停住的不知道什麼時候走得了，旁邊的車不等它先過路口
+        let moving_on = npc.blocked.is_none();
+        Heading {
+            changing_to: changing_to(npc),
+            entering: enters(car, npc, vehicle, &layout, pos).filter(|_| moving_on),
+        }
+    };
+    let mut users: Vec<RoadUser> = road_users
+        .iter()
+        .filter_map(|(entity, transform, collider, vehicle, velocity)| {
+            let car = cars.get(entity).ok();
+            Some(RoadUser {
                 entity,
-                &ignored,
-                &rapier_context,
-                dt,
-                &config.npc,
-            );
+                body: body_of(transform, collider, vehicle, velocity)?,
+                npc: car.map(|(car, at, npc, vehicle, ..)| headed((car, at, npc, vehicle))),
+            })
+        })
+        .collect();
+    let waiting: HashMap<Entity, Entity> = cars
+        .iter()
+        .filter_map(|(entity, _, npc, ..)| Some((entity, npc.blocked?.0)))
+        .collect();
+    for (entity, transform, mut npc, vehicle, power_band, braking, steering, mods, tires) in
+        &mut cars
+    {
+        let parts = (vehicle, power_band, braking, steering, mods, tires);
+        let ability = ability(parts, &weather, &config);
+        if goes_first(entity, &waiting) {
+            npc.going_past.extend(waiting.get(&entity));
         }
-
-        let full_brake = npc_full_brake(braking, mods, tire_damage, &weather, &config);
-        heed_signals(
-            &mut npc,
-            &transform,
-            &vehicle,
-            full_brake,
-            &network,
-            &config.npc,
+        let mut others = users.clone();
+        others.retain(|user| user.entity != entity);
+        drive(
+            entity, &mut npc, transform, &ability, &others, &layout, &network, dt,
         );
-        act_on_state(
-            &mut npc,
-            &mut transform,
-            &vehicle,
-            &mut input,
-            full_brake,
-            dt,
-            &config,
-        );
+        // 這一幀才決定要換的，後面的車也要看得到
+        let me = users.iter_mut().find(|user| user.entity == entity);
+        if let Some(heading) = me.and_then(|user| user.npc.as_mut()) {
+            heading.changing_to = changing_to(&npc);
+        }
     }
 }
 
-/// NPC 車這一幀的改裝倍率，與抓地力（天氣 × 輪胎）
-fn npc_dynamics(
-    mods: Option<&VehicleModifications>,
-    tire_damage: Option<&TireDamage>,
-    weather: &WeatherState,
-    config: &VehicleConfig,
-) -> (VehicleDynamicsModifiers, f32) {
-    let modifiers = VehicleDynamicsModifiers::new(mods, None, tire_damage);
-    let weather_traction = get_weather_factor(weather, &config.weather.traction_params());
-    let traction = weather_traction * modifiers.traction;
-    (modifiers, traction)
-}
-
-/// NPC 車這一幀煞車踩到底的減速度（m/s²），和運動系統用的同一套倍率
-fn npc_full_brake(
-    braking: &VehicleBraking,
-    mods: Option<&VehicleModifications>,
-    tire_damage: Option<&TireDamage>,
-    weather: &WeatherState,
-    config: &VehicleConfig,
-) -> f32 {
-    let (modifiers, traction) = npc_dynamics(mods, tire_damage, weather, config);
-    full_brake_decel(braking, &modifiers, traction)
-}
-
-/// 照目前的狀態決定這一幀的油門、煞車、轉向；full_brake 是煞車踩到底的減速度
-fn act_on_state(
+/// 車走到現在這一段的底就接到下一段；回傳車身中心在現在這一段上的（沿路距離, 往右的偏差）
+fn advance(
     npc: &mut NpcVehicle,
-    transform: &mut Transform,
+    lanes: &LaneNetwork,
+    wish: impl Fn(usize) -> Option<Turn>,
+    pos: Vec2,
+) -> (f32, f32) {
+    loop {
+        let path = npc.track.path(lanes);
+        let (along, lateral) = path.project(pos);
+        if along < path.length() {
+            return (along, lateral);
+        }
+        match npc.track.next(lanes, &wish) {
+            Some((next, _)) => npc.track = next,
+            None => return (along, lateral),
+        }
+    }
+}
+
+/// 車身中心在 pos 的 NPC 車 car 正要開進的路口；前面沒有路口是 None
+fn enters(
+    car: Entity,
+    npc: &NpcVehicle,
     vehicle: &Vehicle,
-    input: &mut VehicleInput,
-    full_brake: f32,
+    layout: &MapLayout,
+    pos: Vec2,
+) -> Option<Entering> {
+    let wish = |strip: usize| layout.routes[npc.route?].turn_at(strip);
+    let (link, progress) = entering(&npc.track, &layout.lanes, wish, pos)?;
+    let link = &layout.lanes.links[link];
+    Some(Entering {
+        car,
+        from: link.from,
+        to: link.to,
+        progress,
+        turning: link.turn != Turn::Straight,
+        bus: vehicle.vehicle_type == VehicleType::Bus,
+        half_length: npc_chassis(vehicle.vehicle_type).0.z / 2.0,
+        speed: vehicle.current_speed,
+    })
+}
+
+/// 決定一台車這一幀的加速度與轉向
+#[allow(clippy::too_many_arguments)]
+fn drive(
+    me: Entity,
+    npc: &mut NpcVehicle,
+    transform: &Transform,
+    ability: &Ability,
+    others: &[RoadUser],
+    layout: &MapLayout,
+    network: &SignalNetwork,
     dt: f32,
-    config: &VehicleConfig,
 ) {
-    match npc.state {
-        NpcState::Cruising => {
-            handle_cruising_state(npc, transform, input, vehicle, dt, &config.npc);
-        }
-        NpcState::Braking | NpcState::Stopped => brake_to_a_stop(vehicle, input),
-        NpcState::Reversing => handle_reversing_state(npc, transform, input, dt, config),
-        NpcState::WaitingAtLight { distance } => stop_before_the_line(
-            npc,
-            transform,
-            input,
-            vehicle,
-            distance,
-            full_brake,
-            &config.npc,
-        ),
-    }
-}
-
-/// 停在停止線前：照速度曲線踩煞車（車速比曲線低太多時照巡航開過去），轉向照常對著下一個轉角
-fn stop_before_the_line(
-    npc: &mut NpcVehicle,
-    transform: &mut Transform,
-    input: &mut VehicleInput,
-    vehicle: &Vehicle,
-    distance: f32,
-    full_brake: f32,
-    config: &NpcDrivingConfig,
-) {
-    match follow_stop_curve(vehicle.current_speed, distance, full_brake) {
-        CurveControl::CatchUp => handle_cruising_state(npc, transform, input, vehicle, 0.0, config),
-        CurveControl::Brake(brake) => {
-            navigate_to_waypoint(npc, transform, input, config);
-            input.throttle_input = 0.0;
-            input.brake_input = brake;
+    let lanes = &layout.lanes;
+    let route = npc.route.map(|i| &layout.routes[i]);
+    let wish = |strip: usize| route.and_then(|r| r.turn_at(strip));
+    let speed = ability.vehicle.current_speed.max(0.0);
+    let size = npc_chassis(ability.vehicle.vehicle_type).0;
+    let half = Vec2::new(size.x, size.z) / 2.0;
+    let gap = obstacle_gap(ability.vehicle.vehicle_type);
+    let pos = transform.translation.xz();
+    let (mut along, mut lateral) = advance(npc, lanes, wish, pos);
+    if let Track::Strip(strip) = npc.track {
+        let turn = wish(strip);
+        let from = lanes.strips[strip].path.at(along);
+        if let Some(track) = change_lane(npc, lanes, strip, turn, from, half, ability, others) {
+            npc.track = track;
+            (along, lateral) = npc.track.path(lanes).project(pos);
         }
     }
+    let slow_to_change = match npc.track {
+        Track::Strip(strip) => slow_to_change(lanes, strip, wish(strip), pos, half, ability),
+        Track::Change { .. } | Track::Link(_) => None,
+    };
+    // 和旁邊那一線的車在路口裡會碰頭的：排在前面的先進路口
+    let mine = enters(me, npc, ability.vehicle, layout, pos);
+    let take_turns = others.iter().filter_map(|user| {
+        let other = user.npc?.entering?;
+        after_you(mine.as_ref()?, &other, lanes, QUEUE_GAP, FOLLOW_TIME)
+    });
+
+    let sight =
+        speed * speed / (2.0 * COMFORT_BRAKE) + speed * FOLLOW_TIME + half.y + gap + SIGHT_MARGIN;
+    let ahead = Ahead::new(lanes, &npc.track, along, wish, sight);
+    let mut held = npc.held_line;
+    let full_brake = ability.full_brake;
+    let line = stop_line_ahead(&ahead, half.y, speed, full_brake, network, &mut held);
+    let mut blocking = in_the_way(&ahead, half, gap, sight, others);
+    // 互相擋住、輪到我先走：不理會那幾台，每一台直到不擋路或動起來
+    npc.going_past.retain(|&other| {
+        blocking
+            .iter()
+            .any(|b| b.user.entity == other && b.user.body.velocity.length() < STANDSTILL)
+    });
+    blocking.retain(|b| !npc.going_past.contains(&b.user.entity));
+    let accel = road_limits(&ahead, ability, half, line)
+        .chain(blocking.iter().map(|b| b.limit))
+        .chain(slow_to_change)
+        .chain(take_turns)
+        .map(|limit| limit.accel(speed, full_brake, dt))
+        .fold(ability.full_throttle, f32::min);
+    let blocked = stopped_behind(&blocking, speed, dt).map(|user| {
+        let before = npc.blocked.filter(|(other, _)| *other == user.entity);
+        // NPC 車會自己走；前面是紅燈時，擋著的車也可能只是在等燈
+        let counts = user.npc.is_none() && line.is_none();
+        let seconds = before.map_or(0.0, |(_, seconds)| seconds) + dt;
+        (user.entity, if counts { seconds } else { 0.0 })
+    });
+
+    let forward = transform.forward();
+    let heading = Vec2::new(forward.x, forward.z).normalize_or_zero();
+    let on = npc.track.path(lanes).at(along);
+    npc.yaw_rate = yaw_rate(on, lateral, heading, speed, ability.max_yaw_rate(speed));
+    npc.accel = accel;
+    npc.held_line = held;
+    npc.blocked = blocked;
 }
 
-/// NPC 車輛運動整合（使用 NPC 輸入更新速度與位置）
+/// 在第 strip 條車道段上，為了 turn 還要換幾線，和全部換完最少要多長：每一線用 `ROUTE_CHANGE_RADIUS`，
+/// 再加 `HURRY_BEFORE`
+fn changes_to_make(lanes: &LaneNetwork, strip: usize, turn: Option<Turn>) -> (Option<usize>, f32) {
+    let toward = |at: usize| lanes.lane_toward(at, turn?);
+    let (lo, hi) = lanes.strips[strip].across;
+    let each = change_length(hi - lo, ROUTE_CHANGE_RADIUS) + HURRY_BEFORE;
+    #[allow(clippy::cast_precision_loss)]
+    let count = std::iter::successors(toward(strip), |&at| toward(at)).count() as f32;
+    (toward(strip), count * each)
+}
+
+/// 路線要換車道、還沒換到時的限制：剩下的路只夠換完時，要慢到用最小的半徑換得過去
+fn slow_to_change(
+    lanes: &LaneNetwork,
+    strip: usize,
+    turn: Option<Turn>,
+    pos: Vec2,
+    half: Vec2,
+    ability: &Ability,
+) -> Option<Limit> {
+    let (to, needed) = changes_to_make(lanes, strip, turn);
+    let lane = &lanes.strips[to?];
+    Some(Limit {
+        distance: room_ahead(lane, lane.path.project(pos).0, half.y) - needed,
+        speed: ability.cornering_speed(ROUTE_CHANGE_RADIUS),
+        reaction: 0.0,
+    })
+}
+
+/// 該換到旁邊的車道、又換得過去時，換過去的橫移：路線要做 turn、這一線做不到，
+/// 或停在不會動的東西後面 `BYPASS_AFTER` 秒了，要繞過去（路線要的那一線先試，再來是左邊、右邊）
+#[allow(clippy::too_many_arguments)]
+fn change_lane(
+    npc: &NpcVehicle,
+    lanes: &LaneNetwork,
+    strip: usize,
+    turn: Option<Turn>,
+    from: PathPoint,
+    half: Vec2,
+    ability: &Ability,
+    others: &[RoadUser],
+) -> Option<Track> {
+    let tightest = ability.tightest_radius();
+    let (target, _) = changes_to_make(lanes, strip, turn);
+    let for_route = Mover {
+        from,
+        half,
+        speed: ability.vehicle.current_speed.max(0.0),
+        tightest: tightest.max(ROUTE_CHANGE_RADIUS),
+        clear_to: 0.0,
+        reserve: target.map_or(0.0, |to| changes_to_make(lanes, to, turn).1),
+    };
+    // 繞過去：車尾要能超過擋著的那一個
+    let bypass = npc
+        .blocked
+        .filter(|(_, seconds)| *seconds >= BYPASS_AFTER)
+        .and_then(|(blocker, _)| others.iter().find(|u| u.entity == blocker))
+        .map(|blocker| {
+            let far = (blocker.body.pos - from.pos).dot(from.heading);
+            Mover {
+                tightest,
+                clear_to: far + blocker.body.extent(from.heading) + half.y,
+                reserve: 0.0,
+                ..for_route
+            }
+        });
+    let here = &lanes.strips[strip];
+    let ways_round = [target, here.left, here.right]
+        .into_iter()
+        .flatten()
+        .filter_map(|to| Some((to, bypass?)));
+    let ways: Vec<(usize, Mover)> = target
+        .map(|to| (to, for_route))
+        .into_iter()
+        .chain(ways_round)
+        .collect();
+    if ways.is_empty() {
+        return None;
+    }
+    let bodies: Vec<Body> = others.iter().flat_map(|u| u.takes(lanes)).collect();
+    ways.into_iter().find_map(|(to, mover)| {
+        let path = plan_change(lanes, to, &mover, &bodies)?;
+        Some(Track::Change { to, path })
+    })
+}
+
+/// 路上本來就有的限制：巡航、彎道、路的盡頭、停止線（line 是車頭離它多遠）
+fn road_limits<'a>(
+    ahead: &'a Ahead,
+    ability: &'a Ability,
+    half: Vec2,
+    line: Option<f32>,
+) -> impl Iterator<Item = Limit> + 'a {
+    let at = |distance: f32, speed: f32| Limit {
+        distance,
+        speed,
+        reaction: 0.0,
+    };
+    let cruise = cruise_speed(ability.vehicle.vehicle_type).min(ability.max_speed);
+    let end = ahead.end.map(|end| at(end - half.y, 0.0));
+    let line = line.map(|distance| at(distance - STOP_AIM_BEFORE_LINE, 0.0));
+    let curves = ahead
+        .curves()
+        .map(move |(distance, radius)| at(distance, ability.cornering_speed(radius)));
+    std::iter::once(at(0.0, cruise))
+        .chain(end)
+        .chain(line)
+        .chain(curves)
+}
+
+/// 照 ahead 開 sight 公尺以內會碰到的每一個東西；不是 NPC 車的，停在它前面 gap 公尺
+fn in_the_way(
+    ahead: &Ahead,
+    half: Vec2,
+    gap: f32,
+    sight: f32,
+    others: &[RoadUser],
+) -> Vec<Blocking> {
+    others
+        .iter()
+        .filter_map(|&user| {
+            let hit = contact(ahead, half, sight, &user.body)?;
+            let gap = if user.npc.is_some() { QUEUE_GAP } else { gap };
+            // 離得比 gap 還近（被切進來、兩台併到同一線）就開得比它慢，讓距離拉開，貼上時是停著的
+            let limit = Limit {
+                distance: hit.distance - gap,
+                speed: hit.speed * (hit.distance / gap).min(1.0),
+                reaction: FOLLOW_TIME,
+            };
+            Some(Blocking { user, limit })
+        })
+        .collect()
+}
+
+/// 車已經停著的話，是停在誰後面（最近的那一個）；不是因為前面有東西才停的是 None
+fn stopped_behind(blocking: &[Blocking], speed: f32, dt: f32) -> Option<RoadUser> {
+    if speed >= STANDSTILL {
+        return None;
+    }
+    blocking
+        .iter()
+        .filter(|b| b.limit.allowed(dt) < STANDSTILL)
+        .min_by(|a, b| a.limit.distance.total_cmp(&b.limit.distance))
+        .map(|b| b.user)
+}
+
+/// NPC 車照 `npc_vehicle_ai` 決定的加速度與轉向移動；不倒車、不開出地圖
 pub fn npc_vehicle_motion_system(
     time: Res<Time>,
-    weather: Res<WeatherState>,
-    config: Res<VehicleConfig>,
     map_bounds: Res<MapBounds>,
-    mut npc_query: Query<
-        (
-            &mut Transform,
-            &mut Vehicle,
-            &VehiclePowerBand,
-            &VehicleBraking,
-            &VehicleSteering,
-            &VehicleDrift,
-            &mut VehicleInput,
-            Option<&VehicleModifications>,
-            Option<&TireDamage>,
-        ),
-        With<NpcVehicle>,
-    >,
+    mut cars: Query<(&mut Transform, &mut Vehicle, &NpcVehicle)>,
 ) {
     let dt = time.delta_secs();
-
-    for (
-        mut transform,
-        mut vehicle,
-        power_band,
-        braking,
-        steering,
-        drift,
-        mut input,
-        mods,
-        tire_damage,
-    ) in &mut npc_query
-    {
-        let (modifiers, effective_traction) = npc_dynamics(mods, tire_damage, &weather, &config);
-        let effective_max_speed = vehicle.max_speed * modifiers.speed;
-
-        let frame = VehiclePhysicsFrame {
-            power_band,
-            config: &config.physics,
-            modifiers: &modifiers,
-            dt,
-            effective_traction,
-            effective_max_speed,
-        };
-        apply_vehicle_motion_physics(&mut vehicle, braking, drift, &mut input, &frame);
-
-        // Clamp Speed
-        vehicle.current_speed = vehicle.current_speed.clamp(
-            -effective_max_speed * config.physics.reverse_speed_ratio,
-            effective_max_speed,
-        );
-        if vehicle.current_speed.abs() < config.physics.stop_speed_threshold
-            && input.throttle_input == 0.0
-            && input.brake_input == 0.0
-        {
-            vehicle.current_speed = 0.0;
-        }
-
-        // Steering
-        if vehicle.current_speed.abs() > 0.5 {
-            apply_npc_steering(
-                &mut transform,
-                &vehicle,
-                steering,
-                drift,
-                &input,
-                mods,
-                &weather,
-                &config,
-                dt,
-            );
-        }
-
-        // Move
-        let forward = transform.forward().as_vec3();
-        transform.translation += forward * vehicle.current_speed * dt;
-
-        // 邊界夾持：防止 NPC 車輛駛出地圖
-        let (clamped_x, clamped_z) =
-            map_bounds.clamp_position(transform.translation.x, transform.translation.z);
-        transform.translation.x = clamped_x;
-        transform.translation.z = clamped_z;
+    for (mut transform, mut vehicle, npc) in &mut cars {
+        let speed = vehicle.current_speed + npc.accel * dt;
+        vehicle.current_speed = speed.clamp(0.0, vehicle.max_speed);
+        // 先轉一半、往前走、再轉另一半：一幀的弧用中間的方向走，才不會每幀都往彎內偏。Bevy 繞 Y 軸轉正的是往左
+        let half_turn = Quat::from_rotation_y(-npc.yaw_rate * dt / 2.0);
+        transform.rotate(half_turn);
+        let step = transform.forward() * vehicle.current_speed * dt;
+        transform.translation += step;
+        transform.rotate(half_turn);
+        let (x, z) = map_bounds.clamp_position(transform.translation.x, transform.translation.z);
+        transform.translation.x = x;
+        transform.translation.z = z;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_npc_steering(
-    transform: &mut Transform,
-    vehicle: &Vehicle,
-    steering: &VehicleSteering,
-    drift: &VehicleDrift,
-    input: &VehicleInput,
-    mods: Option<&VehicleModifications>,
-    weather: &WeatherState,
-    config: &VehicleConfig,
-    dt: f32,
-) {
-    let weather_handling = get_weather_factor(weather, &config.weather.handling_params());
-    let handling_mod = mods.map_or(1.0, |m| m.suspension.multiplier());
-    let effective_handling = weather_handling * handling_mod;
-
-    let speed_ratio = (vehicle.current_speed.abs() / vehicle.max_speed).clamp(0.0, 1.0);
-    let low_threshold = config.physics.torque_low_speed_ratio;
-    let stf = speed_turn_factor(speed_ratio, low_threshold, steering.high_speed_turn_factor);
-
-    let drift_turn_bonus = if drift.is_drifting {
-        1.0 + drift.drift_angle.abs() * steering.counter_steer_assist
-    } else {
-        1.0
-    };
-
-    let direction = vehicle.current_speed.signum();
-    let yaw_rate = vehicle.turn_speed
-        * steering.handling
-        * effective_handling
-        * stf
-        * drift_turn_bonus
-        * input.steer_input
-        * direction;
-
-    transform.rotate_y(yaw_rate * dt);
+/// 這個世界裡 NPC 車會讓的東西：給別的模組的測試確認自己生成的車、人、路障看得到
+#[cfg(test)]
+pub fn seen_by_npc_cars(world: &mut World) -> std::collections::HashSet<Entity> {
+    world
+        .query_filtered::<(
+            Entity,
+            &Transform,
+            &Collider,
+            Option<&Vehicle>,
+            Option<&Velocity>,
+        ), InTheWay>()
+        .iter(world)
+        .filter(|(_, transform, collider, vehicle, velocity)| {
+            body_of(transform, collider, *vehicle, *velocity).is_some()
+        })
+        .map(|(entity, ..)| entity)
+        .collect()
 }
 
 #[cfg(test)]

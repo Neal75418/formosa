@@ -9,6 +9,7 @@
 
 use serde::Deserialize;
 
+use super::lanes::Turn;
 use super::placement::Side;
 
 /// OpenStreetMap 衍生的幾何資料
@@ -176,20 +177,27 @@ pub struct LandmarkSpec {
     pub facing: Option<Side>,
 }
 
-/// 一條 NPC 車路線：依序經過的轉角
+/// 一條 NPC 車路線：從一條路往一個方向出發，依序在哪個路口往哪轉，最後要繞回起點
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RouteSpec {
     pub name: String,
-    pub corners: Vec<CornerSpec>,
+    pub start: RouteStart,
+    pub turns: Vec<TurnSpec>,
 }
 
-/// 路線轉角：兩條路名，各帶一個車道：從路緣數來第幾線，負的從西或北側的路緣數、正的從東或南側數
+/// 路線的起點：開往第一個轉彎路口的那一截
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct CornerSpec {
-    pub ns: String,
-    pub ns_lane: i32,
-    pub ew: String,
-    pub ew_lane: i32,
+pub struct RouteStart {
+    pub street: String,
+    pub heading: Side,
+}
+
+/// 在和 `at` 這條路的路口做 `turn`；中間經過的路口直行
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TurnSpec {
+    pub at: String,
+    pub turn: Turn,
 }

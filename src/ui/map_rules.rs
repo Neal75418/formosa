@@ -525,19 +525,27 @@ fn ground_and_road_surfaces_lie_where_things_stand() {
 
 #[test]
 fn road_layers_stack_in_a_fixed_order() {
-    use crate::world::{MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT, ZEBRA_TOP};
-    // 由下往上：地面平板、柏油、車道標線、斑馬線、人行道、徒步區鋪面。上面的蓋住下面的，
+    use crate::world::{
+        LaneArrowMark, MARKING_THICKNESS, PAVING_LIFT, ROAD_Y, SIDEWALK_LIFT, ZEBRA_TOP,
+    };
+    // 由下往上：地面平板、柏油、車道標線與轉向箭頭、斑馬線、人行道、徒步區鋪面。上面的蓋住下面的，
     // 順序錯了會整片被蓋掉（例如斑馬線畫到人行道上、地面蓋住柏油）
     let mut app = built_world();
     let world = app.world_mut();
-    let mut meshes_query = world.query::<(&Mesh3d, &GlobalTransform)>();
+    let mut meshes_query = world.query::<(&Mesh3d, &GlobalTransform, Has<LaneArrowMark>)>();
     let meshes = world.resource::<Assets<Mesh>>();
     // 大片水平平面出現過的高度、窄條（路緣石、分隔島的綠帶這種有一邊不到 2 m 的水平面）出現過的高度、
-    // 薄薄一片的標線頂面（都取到 0.1 mm）
+    // 薄薄一片的標線頂面（都取到 0.1 mm）；箭頭是平的，也算標線
     let mut planes: Vec<i32> = Vec::new();
     let mut strips: Vec<i32> = Vec::new();
     let (mut lowest_marking, mut highest_marking) = (f32::INFINITY, f32::NEG_INFINITY);
-    for (mesh, transform) in meshes_query.iter(world) {
+    for (mesh, transform, is_arrow) in meshes_query.iter(world) {
+        let y = transform.translation().y;
+        if is_arrow {
+            lowest_marking = lowest_marking.min(y);
+            highest_marking = highest_marking.max(y);
+            continue;
+        }
         let Some(positions) = meshes
             .get(&mesh.0)
             .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
@@ -551,7 +559,6 @@ fn road_layers_stack_in_a_fixed_order() {
             max = max.max(Vec3::from(*p));
         }
         let size = max - min;
-        let y = transform.translation().y;
         #[allow(clippy::cast_possible_truncation)]
         let tenth_mm = (y * 10_000.0).round() as i32;
         if size.y.abs() < 1e-4 && size.x >= 2.0 && size.z >= 2.0 {
@@ -685,6 +692,56 @@ fn every_road_surface_and_marking_is_built_where_the_layout_puts_it() {
         missing.len(),
         &missing[..missing.len().min(10)]
     );
+}
+
+#[test]
+fn turn_arrows_lie_on_the_lanes_pointing_the_way_cars_drive() {
+    use crate::world::{LaneArrowMark, LANE_LINE_TOP, ROAD_Y};
+    // 每個箭頭的 mesh 頂點換成世界座標，要和車道網算出來的形狀一樣（差不到 2 mm），正面朝上
+    let mut app = built_world();
+    let world = app.world_mut();
+    let mut expected: Vec<Vec<Vec2>> = world
+        .resource::<MapLayout>()
+        .lanes
+        .arrows()
+        .iter()
+        .map(|arrow| {
+            let triangles = arrow.kind.triangles();
+            triangles
+                .iter()
+                .flatten()
+                .map(|&p| arrow.place(p))
+                .collect()
+        })
+        .collect();
+    let mut arrows = world.query_filtered::<(&Mesh3d, &GlobalTransform), With<LaneArrowMark>>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    assert_ne!(expected, Vec::<Vec<Vec2>>::new());
+    for (mesh, transform) in arrows.iter(world) {
+        let points: Vec<Vec3> = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+            .expect("箭頭有頂點")
+            .iter()
+            .map(|p| transform.transform_point(Vec3::from(*p)))
+            .collect();
+        for corner in points.chunks(3) {
+            assert!((corner[0].y - (ROAD_Y + LANE_LINE_TOP)).abs() < 1e-4);
+            let normal = (corner[1] - corner[0]).cross(corner[2] - corner[0]);
+            assert!(normal.y > 0.0, "{corner:?} 正面朝下");
+        }
+        let matching = expected.iter().position(|want| {
+            want.len() == points.len()
+                && want
+                    .iter()
+                    .zip(&points)
+                    .all(|(a, b)| a.distance(b.xz()) < 0.002)
+        });
+        let matching = matching.unwrap_or_else(|| panic!("多了或擺錯的箭頭：{:?}", points[0]));
+        expected.swap_remove(matching);
+    }
+    assert!(expected.is_empty(), "少了 {} 個箭頭", expected.len());
 }
 
 #[test]

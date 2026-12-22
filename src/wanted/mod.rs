@@ -25,6 +25,8 @@ mod death_tests;
 #[cfg(test)]
 mod in_vehicle_tests;
 #[cfg(test)]
+mod npc_cars_tests;
+#[cfg(test)]
 mod police_response_tests;
 #[cfg(test)]
 mod police_sight_tests;

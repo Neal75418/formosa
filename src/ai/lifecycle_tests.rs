@@ -5,6 +5,38 @@ use bevy::ecs::system::RunSystemOnce;
 use super::*;
 
 #[test]
+fn no_enemies_spawn_until_the_limit_is_raised() {
+    // 生成系統跑 100 秒：預設一個都不生；把上限調高，就生到上限為止
+    let spawned = |timer: EnemySpawnTimer| {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Time>();
+        world.init_resource::<AiConfig>();
+        world.insert_resource(timer);
+        world.spawn((Player::default(), Transform::default()));
+        world
+            .run_system_once(setup_enemy_visuals)
+            .expect("建立外觀");
+        for _ in 0..100 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            world
+                .run_system_once(enemy_spawn_system)
+                .expect("跑生成系統");
+        }
+        world.query::<&Enemy>().iter(&world).count()
+    };
+    assert_eq!(spawned(EnemySpawnTimer::default()), 0);
+    let raised = EnemySpawnTimer {
+        max_enemies: 3,
+        ..default()
+    };
+    assert_eq!(spawned(raised), 3);
+}
+
+#[test]
 fn enemies_spawn_with_their_collider_resting_on_the_ground() {
     // 每種敵人生成時碰撞體的底和鞋底都貼著地面：碰撞體插在地面裡的話角色控制器不會把它推出來，
     // 模型比碰撞體短的話腳會懸空

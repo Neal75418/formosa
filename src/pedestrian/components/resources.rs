@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 /// 行人生成配置
 #[derive(Resource)]
 pub struct PedestrianConfig {
-    /// 最大行人數量
+    /// 最大行人數量（0 是不生成）
     pub max_count: usize,
     /// 生成半徑（玩家周圍）
     pub spawn_radius: f32,
@@ -31,7 +31,8 @@ pub struct PedestrianConfig {
 impl Default for PedestrianConfig {
     fn default() -> Self {
         Self {
-            max_count: 12,        // 減少：避免太多行人漫無目的
+            // 行人的行為還沒設計好，先不放；要放回來把這裡調高
+            max_count: 0,
             spawn_radius: 40.0,   // 縮小：只在玩家附近生成
             despawn_radius: 60.0, // 縮小：更快清除遠處行人
             spawn_interval: 4.0,  // 增加：減緩生成速度

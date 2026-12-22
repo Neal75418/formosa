@@ -182,6 +182,42 @@ fn patrol_flee_direction_clamped_5m_inside_map_bounds() {
 }
 
 #[test]
+fn no_pedestrians_spawn_until_the_limit_is_raised() {
+    use bevy::ecs::system::RunSystemOnce;
+    // 玩家旁邊有路徑點，生成系統跑 80 秒：預設一個都不生；把上限調高，就生到上限為止
+    let spawned = |config: PedestrianConfig| {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Time>();
+        world.insert_resource(config);
+        let points = [Vec3::X * 20.0, Vec3::X * 30.0];
+        world.insert_resource(PedestrianPaths {
+            sidewalk_paths: vec![SidewalkPath::new("旁邊", points.to_vec(), true)],
+        });
+        world.spawn((Player::default(), Transform::default()));
+        world
+            .run_system_once(setup_pedestrian_visuals)
+            .expect("建立外觀");
+        for _ in 0..80 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            world
+                .run_system_once(pedestrian_spawn_system)
+                .expect("跑生成系統");
+        }
+        world.query::<&Pedestrian>().iter(&world).count()
+    };
+    assert_eq!(spawned(PedestrianConfig::default()), 0);
+    let raised = PedestrianConfig {
+        max_count: 3,
+        ..default()
+    };
+    assert_eq!(spawned(raised), 3);
+}
+
+#[test]
 fn a_pedestrian_spawns_with_feet_and_collider_on_the_ground() {
     use bevy::ecs::system::RunSystemOnce;
     // 行人生成在路徑點上：碰撞體的底和看得到的腳底都要貼著路面，不浮著也不陷進去

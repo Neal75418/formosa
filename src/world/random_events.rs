@@ -60,7 +60,8 @@ impl Default for RandomEventManager {
             active_event_count: 0,
             max_active_events: 3,
             spawn_chance: 0.3,
-            enabled: true,
+            // 事件現在只有一行字、現場沒有人，先不觸發；做好之後改成 true
+            enabled: false,
             total_completed: 0,
             total_rewards: 0,
         }
@@ -550,5 +551,41 @@ pub fn event_marker_system(
                 // 在這裡可以顯示提示
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn no_random_events_until_they_are_turned_on() {
+        // 每次檢查都一定觸發，生成系統跑 5 分鐘：預設一件都沒有；打開之後，生到同時上限為止
+        let spawned = |manager: RandomEventManager| {
+            let mut world = World::new();
+            world.init_resource::<Time>();
+            world.init_resource::<Messages<RandomEventTriggered>>();
+            world.insert_resource(RandomEventManager {
+                spawn_chance: 1.0,
+                ..manager
+            });
+            world.spawn((Player::default(), Transform::default()));
+            for _ in 0..300 {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs(1));
+                world
+                    .run_system_once(random_event_spawn_system)
+                    .expect("跑生成系統");
+            }
+            world.query::<&RandomEvent>().iter(&world).count()
+        };
+        assert_eq!(spawned(RandomEventManager::default()), 0);
+        let on = RandomEventManager {
+            enabled: true,
+            ..default()
+        };
+        assert_eq!(spawned(on), 3);
     }
 }

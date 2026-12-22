@@ -69,7 +69,7 @@ impl Net {
     }
 
     pub(super) fn markings(&self) -> Vec<Marking> {
-        lane_markings(&self.segments, &self.sections, &self.crossings)
+        lane_markings(&self.segments, &self.sections, &self.crossings, &[])
     }
 
     /// 四條規則都要成立（蓋滿與標線各分成兩個函式），人行道、分隔島和車行道之間隔著路緣石

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use crate::world::characters::spawn_cover_points;
 use crate::world::constants::{ROAD_MARKING_Y_OFFSET, ROAD_Y};
-use crate::world::roads::spawn_zebra_crossing;
+use crate::world::roads::spawn_zebra_crossings;
 use crate::world::street_furniture::{
     spawn_graffiti_wall, spawn_lamppost, spawn_movie_billboard, spawn_trash_can,
     spawn_vending_machine,
@@ -12,7 +12,7 @@ use crate::world::street_furniture::{
 use crate::world::WorldMaterials;
 use crate::world::{
     billboard_placements, graffiti_wall_position, lamppost_points, trash_can_points,
-    vending_machine_points, zebra_crossing_placements, CurbPoint, MapLayout,
+    vending_machine_points, CurbPoint, MapLayout,
 };
 
 /// 路燈、自動販賣機、垃圾桶生成：位置沿著路網推算
@@ -47,30 +47,22 @@ pub(super) fn setup_street_furniture(
     info!("🗑️ 已生成 {} 個垃圾桶", trash_cans.len());
 }
 
-/// 斑馬線生成：每個號誌路口，有路的那幾邊各一條
+/// 斑馬線生成：每個號誌點的斑馬線（路口、車行道×徒步街是有車行段的每一邊，路段中間一條）
 pub(super) fn setup_zebra_crossings(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     world_mats: &WorldMaterials,
     layout: &MapLayout,
 ) {
-    let zebra_mat = world_mats.zebra_white.clone();
-    let crossings = zebra_crossing_placements(layout, ROAD_Y + ROAD_MARKING_Y_OFFSET);
-    for (center, length, is_east_west) in &crossings {
-        spawn_zebra_crossing(
-            commands,
-            meshes,
-            &zebra_mat,
-            *center,
-            *length,
-            *is_east_west,
-        );
-    }
-    info!(
-        "🦓 已生成 {} 條斑馬線於 {} 個交叉口",
-        crossings.len(),
-        layout.signals.len()
+    let sites = layout.signal_sites();
+    let count = spawn_zebra_crossings(
+        commands,
+        meshes,
+        &world_mats.zebra_white,
+        sites.iter().flat_map(|site| &site.zebras),
+        ROAD_Y + ROAD_MARKING_Y_OFFSET,
     );
+    info!("🦓 已生成 {count} 條斑馬線於 {} 個號誌點", sites.len());
 }
 
 /// 電影看板、塗鴉牆、掩體點生成

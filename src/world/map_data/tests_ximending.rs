@@ -225,25 +225,39 @@ fn road_segments_end_exactly_on_the_curb_of_the_street_they_meet() {
 }
 
 #[test]
-fn every_signal_junction_is_a_full_crossroads_with_four_zebra_crossings() {
+fn every_signal_junction_is_a_full_crossroads() {
     // 14 個號誌路口四邊都有路（武昌街、漢中街、西寧南路分段的地方，兩段都接到路緣）
     let layout = ximending_layout();
+    assert_eq!(layout.signals.len(), 14);
     assert!(layout
         .signals
         .iter()
         .all(|junction| junction.arms == [true; 4]));
-    let crossings = zebra_crossing_placements(&layout, 0.06);
-    assert_eq!(crossings.len(), 14 * 4);
-    assert!(crossings.iter().all(|(center, _, _)| center.y == 0.06));
-    // 中華路×武昌街東側那一條：在中華路東緣（X 142.05）外 2.5 m，沿 Z 橫跨武昌街（寬 13）
-    assert!(
-        crossings.iter().any(|(center, length, is_east_west)| {
-            center.distance(Vec3::new(144.55, 0.06, -82.2)) < 1e-3
-                && close(*length, 13.0)
-                && !is_east_west
-        }),
-        "{crossings:?}"
+}
+
+#[test]
+fn ximending_has_two_crossing_signals_and_two_midblock_signals() {
+    // 行人穿越號誌：昆明街、西寧南路橫過武昌街徒步區的街口
+    let layout = ximending_layout();
+    let crossings: Vec<(Vec3, RoadAxis)> = layout
+        .crossing_signals
+        .iter()
+        .map(|c| (c.junction.center, c.carriageway))
+        .collect();
+    assert_eq!(
+        crossings,
+        [
+            (Vec3::new(-145.7, 0.0, -82.2), RoadAxis::NorthSouth),
+            (Vec3::new(-68.1, 0.0, -82.2), RoadAxis::NorthSouth)
+        ]
     );
+    // 路段中間：成都路 133 巷口、6 號出口廣場到紅樓（中華路×酉陽街的號誌不收）
+    let midblocks: Vec<(&str, f32)> = layout
+        .midblock_signals
+        .iter()
+        .map(|m| (layout.segments[m.segment].street.as_str(), m.at))
+        .collect();
+    assert_eq!(midblocks, [("成都路", -221.2), ("成都路", 30.2)]);
 }
 
 #[test]

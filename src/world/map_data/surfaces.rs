@@ -504,16 +504,23 @@ fn band_lines(section: &Section, k: usize) -> Vec<Line> {
 
 /// 整個路網的標線：都整條落在車行道上；交會路的標線在主路的整個路寬內不畫，主路的車道線只在
 /// 被交會路車行道碰到的那幾塊、交會路車行道的範圍內不畫；邊線跟著外面的路緣石，
-/// 緊鄰的人行道或分隔島斷開的地方才不畫（T 字路口對面那一側的邊線不斷）
+/// 緊鄰的人行道或分隔島斷開的地方才不畫（T 字路口對面那一側的邊線不斷）。
+/// `gaps`（路段, 沿路範圍）：這個範圍內那一段路的每一條標線都不畫，邊線也一樣（號誌點的斑馬線與停止線）
 pub fn lane_markings(
     segments: &[RoadSegmentSpec],
     sections: &[Section],
     crossings: &[Crossing],
+    gaps: &[(usize, (f32, f32))],
 ) -> Vec<Marking> {
     let cuts = cuts_for(segments, sections, crossings);
     let mut markings = Vec::new();
     for (i, section) in sections.iter().enumerate() {
         let seg = &segments[i];
+        let gaps_here: Vec<(f32, f32)> = gaps
+            .iter()
+            .filter(|(s, _)| *s == i)
+            .map(|(_, range)| *range)
+            .collect();
         for (k, band) in section.bands.iter().enumerate() {
             if !band.is_carriageway() {
                 continue;
@@ -524,13 +531,17 @@ pub fn lane_markings(
                 .iter()
                 .filter(|(s, b, _)| *s == i && b.is_none_or(|b| b == k))
                 .map(|(_, _, range)| *range)
+                .chain(gaps_here.iter().copied())
                 .collect();
             for line in band_lines(section, k) {
                 // 邊線跟著外面緊鄰的人行道或分隔島：它斷開的地方才不畫
                 let open = match line.beside {
                     Some(j) => remaining(
                         (seg.from, seg.to),
-                        cuts.bands[i][j].iter().map(|c| (c.lo, c.hi)),
+                        cuts.bands[i][j]
+                            .iter()
+                            .map(|c| (c.lo, c.hi))
+                            .chain(gaps_here.iter().copied()),
                     ),
                     None => remaining((seg.from, seg.to), blocked.iter().copied()),
                 };

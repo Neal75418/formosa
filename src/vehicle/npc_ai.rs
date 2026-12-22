@@ -1,8 +1,9 @@
 //! NPC 車輛 AI 駕駛系統
 
+use super::npc_signals::{follow_stop_curve, heed_signals, CurveControl};
 use super::vehicle_physics::{
-    apply_vehicle_motion_physics, get_weather_factor, speed_turn_factor, VehicleDynamicsModifiers,
-    VehiclePhysicsFrame, BRAKE_TO_REVERSE_SPEED,
+    apply_vehicle_motion_physics, full_brake_decel, get_weather_factor, speed_turn_factor,
+    VehicleDynamicsModifiers, VehiclePhysicsFrame, BRAKE_TO_REVERSE_SPEED,
 };
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -273,36 +274,8 @@ fn handle_reversing_state(
     }
 }
 
-/// 判斷是否需要等紅燈
-fn should_stop_for_traffic_light(
-    vehicle_pos: Vec3,
-    vehicle_forward: Vec3,
-    traffic_light_query: &Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
-    npc_config: &NpcDrivingConfig,
-) -> bool {
-    // 簡單判斷：尋找前方且面向自己的紅燈
-    for (light_transform, light) in traffic_light_query.iter() {
-        if light.state == TrafficLightState::Red || light.state == TrafficLightState::Yellow {
-            let to_light = light_transform.translation - vehicle_pos;
-            let dist_sq = to_light.length_squared();
-
-            if dist_sq < npc_config.traffic_light_detect_dist_sq {
-                let to_light_dir = to_light.normalize();
-                // 燈必須在車輛前方
-                if to_light_dir.dot(vehicle_forward) > npc_config.traffic_light_forward_dot {
-                    let light_forward = light_transform.forward().as_vec3();
-                    // 燈面向車輛
-                    if light_forward.dot(vehicle_forward) < npc_config.traffic_light_facing_dot {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-/// NPC 車輛 AI（含避障功能和紅綠燈遵守）
+/// NPC 車輛 AI：每 0.2 秒用射線看前方障礙物，每幀看號誌（避障中的車不看），再照狀態決定油門、煞車、轉向
+#[allow(clippy::type_complexity)]
 pub fn npc_vehicle_ai(
     time: Res<Time>,
     rapier_context: ReadRapierContext,
@@ -310,10 +283,14 @@ pub fn npc_vehicle_ai(
         Entity,
         &mut Transform,
         &mut Vehicle,
+        &VehicleBraking,
         &mut VehicleInput,
         &mut NpcVehicle,
+        Option<&VehicleModifications>,
+        Option<&TireDamage>,
     )>,
-    traffic_light_query: Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
+    network: Res<SignalNetwork>,
+    weather: Res<WeatherState>,
     ignored: Query<(), IgnoredByObstacleRays>,
     config: Res<VehicleConfig>,
 ) {
@@ -322,11 +299,12 @@ pub fn npc_vehicle_ai(
         return;
     };
 
-    for (entity, mut transform, vehicle, mut input, mut npc) in &mut npc_query {
-        // 定期檢查前方障礙物和紅綠燈
+    for (entity, mut transform, vehicle, braking, mut input, mut npc, mods, tire_damage) in
+        &mut npc_query
+    {
+        // 定期檢查前方障礙物
         npc.check_timer.tick(time.delta());
         if npc.check_timer.just_finished() {
-            // Update state from obstacle
             update_npc_state_from_obstacle(
                 &mut npc,
                 &transform,
@@ -338,42 +316,61 @@ pub fn npc_vehicle_ai(
                 dt,
                 &config.npc,
             );
-
-            // 檢查紅綠燈（除了倒車和等紅燈狀態外都要檢查）
-            // 避免 Braking/Stopped 狀態的車輛闖紅燈
-            if npc.state != NpcState::Reversing && npc.state != NpcState::WaitingAtLight {
-                let vehicle_pos = transform.translation;
-                let vehicle_forward = transform.forward().as_vec3();
-                if should_stop_for_traffic_light(
-                    vehicle_pos,
-                    vehicle_forward,
-                    &traffic_light_query,
-                    &config.npc,
-                ) {
-                    npc.state = NpcState::WaitingAtLight;
-                }
-            }
         }
 
+        let full_brake = npc_full_brake(braking, mods, tire_damage, &weather, &config);
+        heed_signals(
+            &mut npc,
+            &transform,
+            &vehicle,
+            full_brake,
+            &network,
+            &config.npc,
+        );
         act_on_state(
             &mut npc,
             &mut transform,
             &vehicle,
             &mut input,
-            &traffic_light_query,
+            full_brake,
             dt,
             &config,
         );
     }
 }
 
-/// 照目前的狀態決定這一幀的油門、煞車、轉向
+/// NPC 車這一幀的改裝倍率，與抓地力（天氣 × 輪胎）
+fn npc_dynamics(
+    mods: Option<&VehicleModifications>,
+    tire_damage: Option<&TireDamage>,
+    weather: &WeatherState,
+    config: &VehicleConfig,
+) -> (VehicleDynamicsModifiers, f32) {
+    let modifiers = VehicleDynamicsModifiers::new(mods, None, tire_damage);
+    let weather_traction = get_weather_factor(weather, &config.weather.traction_params());
+    let traction = weather_traction * modifiers.traction;
+    (modifiers, traction)
+}
+
+/// NPC 車這一幀煞車踩到底的減速度（m/s²），和運動系統用的同一套倍率
+fn npc_full_brake(
+    braking: &VehicleBraking,
+    mods: Option<&VehicleModifications>,
+    tire_damage: Option<&TireDamage>,
+    weather: &WeatherState,
+    config: &VehicleConfig,
+) -> f32 {
+    let (modifiers, traction) = npc_dynamics(mods, tire_damage, weather, config);
+    full_brake_decel(braking, &modifiers, traction)
+}
+
+/// 照目前的狀態決定這一幀的油門、煞車、轉向；full_brake 是煞車踩到底的減速度
 fn act_on_state(
     npc: &mut NpcVehicle,
     transform: &mut Transform,
     vehicle: &Vehicle,
     input: &mut VehicleInput,
-    traffic_light_query: &Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
+    full_brake: f32,
     dt: f32,
     config: &VehicleConfig,
 ) {
@@ -383,44 +380,35 @@ fn act_on_state(
         }
         NpcState::Braking | NpcState::Stopped => brake_to_a_stop(vehicle, input),
         NpcState::Reversing => handle_reversing_state(npc, transform, input, dt, config),
-        NpcState::WaitingAtLight => handle_waiting_at_light_state(
+        NpcState::WaitingAtLight { distance } => stop_before_the_line(
             npc,
+            transform,
             input,
             vehicle,
-            transform,
-            traffic_light_query,
-            dt,
+            distance,
+            full_brake,
             &config.npc,
         ),
     }
 }
 
-/// 處理等紅燈狀態
-fn handle_waiting_at_light_state(
+/// 停在停止線前：照速度曲線踩煞車（車速比曲線低太多時照巡航開過去），轉向照常對著下一個轉角
+fn stop_before_the_line(
     npc: &mut NpcVehicle,
+    transform: &mut Transform,
     input: &mut VehicleInput,
     vehicle: &Vehicle,
-    transform: &Transform,
-    traffic_light_query: &Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
-    dt: f32,
-    npc_config: &NpcDrivingConfig,
+    distance: f32,
+    full_brake: f32,
+    config: &NpcDrivingConfig,
 ) {
-    brake_to_a_stop(vehicle, input);
-
-    npc.stuck_timer += dt;
-
-    // 檢查燈是否變綠了或等太久 failsafe，恢復巡航
-    let vehicle_pos = transform.translation;
-    let vehicle_forward = transform.forward().as_vec3();
-    if !should_stop_for_traffic_light(
-        vehicle_pos,
-        vehicle_forward,
-        traffic_light_query,
-        npc_config,
-    ) || npc.stuck_timer > npc_config.traffic_light_wait_timeout
-    {
-        npc.state = NpcState::Cruising;
-        npc.stuck_timer = 0.0;
+    match follow_stop_curve(vehicle.current_speed, distance, full_brake) {
+        CurveControl::CatchUp => handle_cruising_state(npc, transform, input, vehicle, 0.0, config),
+        CurveControl::Brake(brake) => {
+            navigate_to_waypoint(npc, transform, input, config);
+            input.throttle_input = 0.0;
+            input.brake_input = brake;
+        }
     }
 }
 
@@ -459,10 +447,7 @@ pub fn npc_vehicle_motion_system(
         tire_damage,
     ) in &mut npc_query
     {
-        let modifiers = VehicleDynamicsModifiers::new(mods, None, tire_damage);
-
-        let weather_traction = get_weather_factor(&weather, &config.weather.traction_params());
-        let effective_traction = weather_traction * modifiers.traction;
+        let (modifiers, effective_traction) = npc_dynamics(mods, tire_damage, &weather, &config);
         let effective_max_speed = vehicle.max_speed * modifiers.speed;
 
         let frame = VehiclePhysicsFrame {

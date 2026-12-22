@@ -35,13 +35,13 @@ pub(super) fn built_world() -> App {
         .init_asset::<StandardMaterial>()
         .init_asset::<Image>()
         .init_resource::<crate::world::FacadeTextures>()
+        .insert_resource(crate::vehicle::SignalSeed(1))
         .add_systems(
             Startup,
             (
                 crate::world::setup_world,
                 crate::vehicle::setup_traffic_lights,
-                crate::vehicle::spawn_world_traffic_lights
-                    .after(crate::vehicle::setup_traffic_lights),
+                crate::vehicle::spawn_signals.after(crate::vehicle::setup_traffic_lights),
                 crate::vehicle::spawn_initial_traffic.after(crate::world::setup_world),
                 crate::pedestrian::setup_pathfinding_grid,
                 crate::pedestrian::setup_pedestrian_paths,

@@ -1,6 +1,7 @@
 //! NPC 車在整張西門町裡跑：建築、號誌、開場的車由遊戲的啟動系統生成，NPC 的 AI（含 Rapier 的避障射線）照正式的方式跑
 
 use super::*;
+use crate::world::{RoadAxis, Side, SignalSite};
 
 /// 整張西門町、不開視窗：建築、號誌、開場的 NPC 車都由遊戲的啟動系統生成，
 /// 每幀（1/60 秒）跑號誌、NPC 車的 AI（含 Rapier 的避障射線）和運動
@@ -29,6 +30,7 @@ fn traffic_app_at(fps: f32) -> App {
         .init_resource::<crate::world::FacadeTextures>()
         .init_resource::<WeatherState>()
         .init_resource::<VehicleConfig>()
+        .insert_resource(SignalSeed(1))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
             1.0 / fps,
         )))
@@ -37,15 +39,14 @@ fn traffic_app_at(fps: f32) -> App {
             (
                 crate::world::setup_world,
                 crate::vehicle::setup_traffic_lights,
-                crate::vehicle::spawn_world_traffic_lights
-                    .after(crate::vehicle::setup_traffic_lights),
+                crate::vehicle::spawn_signals.after(crate::vehicle::setup_traffic_lights),
                 crate::vehicle::spawn_initial_traffic.after(crate::world::setup_world),
             ),
         )
         .add_systems(
             Update,
             (
-                crate::vehicle::traffic_light_cycle_system,
+                crate::vehicle::signal_control_system,
                 npc_vehicle_ai,
                 npc_vehicle_motion_system,
             )
@@ -86,7 +87,156 @@ fn npc_traffic_keeps_moving_and_stays_on_the_road_with_signals_and_other_cars() 
     }
 }
 
-/// 照 fps 跑三分鐘的車流，檢查每台車都有在走、沒有卡住、車身沒進街廓、沒開上分隔島
+/// 最長的一次紅燈（秒）：路口每一組是一輪減掉自己的綠燈、黃燈，行人穿越的車那一組減掉車綠燈、黃燈
+fn longest_red(network: &SignalNetwork) -> f32 {
+    use crate::vehicle::{SignalController, CROSSING_CAR_GREEN, JUNCTION_GREEN, YELLOW};
+    use crate::world::SignalKind;
+    network
+        .sites()
+        .iter()
+        .map(|site| {
+            let cycle = SignalController::new(site.kind, site.all_red, 0.0).cycle();
+            let green = match site.kind {
+                SignalKind::Junction => JUNCTION_GREEN,
+                SignalKind::Crossing | SignalKind::Midblock => CROSSING_CAR_GREEN,
+            };
+            cycle - green - YELLOW
+        })
+        .fold(0.0, f32::max)
+}
+
+/// 紅燈亮了多久之後還有車頭越過停止線，就算闖紅燈（秒）：幀的時間與巡航時車速略超的餘裕
+const RED_CROSSING_GRACE: f32 = 0.5;
+
+/// 每一組現在是紅燈的話，從什麼時候開始紅（秒）
+struct RedSince(Vec<[Option<f32>; 2]>);
+
+impl RedSince {
+    fn new(network: &SignalNetwork) -> Self {
+        Self(vec![[None; 2]; network.sites().len()])
+    }
+
+    /// 第 now 秒的燈號
+    fn update(&mut self, network: &SignalNetwork, now: f32) {
+        for (site, groups) in self.0.iter_mut().enumerate() {
+            for (group, since) in groups.iter_mut().enumerate() {
+                *since = match network.light(site, group) {
+                    TrafficLightState::Red => Some(since.unwrap_or(now)),
+                    _ => None,
+                };
+            }
+        }
+    }
+}
+
+/// 車頭從 before 開到 after 時越過的停止線：從上游邊之前（距離不是負的）到之後、車頭朝那條線的行車方向
+/// （倒車越線不算），越過時在那條路上（`on_the_road`）。回傳 (第幾個號誌點, 那一個方向)
+fn stop_lines_crossed(
+    network: &SignalNetwork,
+    before: Vec2,
+    after: Vec2,
+    forward: Vec2,
+) -> Vec<(usize, &crate::world::Approach)> {
+    network
+        .sites()
+        .iter()
+        .enumerate()
+        .flat_map(|(site, signal)| signal.approaches.iter().map(move |a| (site, signal, a)))
+        .filter(|(_, signal, a)| {
+            let outward = a.heading.outward();
+            forward.dot(outward) > 0.0
+                && a.distance_to_stop(before) >= 0.0
+                && a.distance_to_stop(after) < 0.0
+                && on_the_road(signal, a.heading, after)
+        })
+        .map(|(site, _, a)| (site, a))
+        .collect()
+}
+
+/// p（x 是世界 X、y 是世界 Z）的橫向座標落在這個號誌點 heading 那個軸向的路上：那個軸向的斑馬線
+/// 橫跨整個路寬（人行道也算）。和 NPC 車找停止線用的停止線範圍分開算，偵測才不會跟著被驗的程式走
+fn on_the_road(signal: &SignalSite, heading: Side, p: Vec2) -> bool {
+    let (axis, across) = match heading {
+        Side::North | Side::South => (RoadAxis::NorthSouth, p.x),
+        Side::West | Side::East => (RoadAxis::EastWest, p.y),
+    };
+    signal
+        .zebras
+        .iter()
+        .any(|zebra| zebra.axis == axis && (zebra.across.0..=zebra.across.1).contains(&across))
+}
+
+#[test]
+fn stop_line_crossings_count_forward_cars_anywhere_on_the_road_but_not_reversing_ones() {
+    let network = SignalNetwork::new(crate::world::ximending_layout().signal_sites(), 1);
+    // 每一條停止線都看得到：每一段停止線範圍的中點都在偵測的路上
+    for (site, signal) in network.sites().iter().enumerate() {
+        for a in &signal.approaches {
+            for &(from, to) in &a.stop_spans {
+                let mid = f32::midpoint(from, to);
+                let p = match a.heading {
+                    Side::North | Side::South => Vec2::new(mid, a.stop_at),
+                    Side::West | Side::East => Vec2::new(a.stop_at, mid),
+                };
+                assert!(
+                    on_the_road(signal, a.heading, p),
+                    "號誌點 {site} 往 {:?} 的停止線在偵測的路外",
+                    a.heading
+                );
+            }
+        }
+    }
+    // 雙向的南北向路口（第一個往北、往南都有來車的號誌點）
+    let (site, signal) = network
+        .sites()
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            [Side::North, Side::South]
+                .iter()
+                .all(|&h| s.approaches.iter().any(|a| a.heading == h))
+        })
+        .expect("有雙向的南北向號誌點");
+    let toward = |heading: Side| {
+        signal
+            .approaches
+            .iter()
+            .find(|a| a.heading == heading)
+            .expect("兩個方向都有")
+    };
+    let north = toward(Side::North);
+    let mid_of = |a: &crate::world::Approach| f32::midpoint(a.stop_spans[0].0, a.stop_spans[0].1);
+    let road = signal
+        .zebras
+        .iter()
+        .find(|z| z.axis == RoadAxis::NorthSouth)
+        .expect("有南北向的斑馬線")
+        .across;
+    let crossed = |x: f32, forward: Vec2| {
+        // 往北越過往北那條停止線的上游邊
+        stop_lines_crossed(
+            &network,
+            Vec2::new(x, north.stop_at + 0.1),
+            Vec2::new(x, north.stop_at - 0.1),
+            forward,
+        )
+        .iter()
+        .any(|&(s, a)| s == site && a.heading == Side::North)
+    };
+    let ahead = Side::North.outward();
+    // 自己那一半、對向那一半、人行道上都算；路外不算
+    assert!(crossed(mid_of(north), ahead));
+    assert!(crossed(mid_of(toward(Side::South)), ahead));
+    assert!(crossed(road.0 + 0.1, ahead));
+    assert!(!crossed(road.0 - 0.1, ahead));
+    // 車頭朝南、倒車往北越線不算
+    assert!(!crossed(mid_of(north), -ahead));
+}
+
+/// 照 fps 跑三分鐘的車流，檢查每台車都有在走、沒有卡住、車身沒進街廓、沒開上分隔島、沒闖紅燈
+/// （不在等紅燈的車頭在紅燈亮了 0.5 秒後越過停止線；等紅燈的車頭過線不超過 0.5 m），
+/// 也都等過紅燈（中華路那台的車道離燈頭遠，改看停止線之前不會停）
+#[allow(clippy::too_many_lines)]
 fn keeps_moving_and_stays_on_the_road(fps: f32) {
     let mut app = traffic_app_at(fps);
     let layout = crate::world::ximending_layout();
@@ -105,21 +255,61 @@ fn keeps_moving_and_stays_on_the_road(fps: f32) {
         })
         .collect();
     let position = |app: &App, car: Entity| app.world().get::<Transform>(car).unwrap().translation;
+    let front = |transform: &Transform, half: Vec3| {
+        let p = transform.translation + transform.forward().as_vec3() * half.z;
+        Vec2::new(p.x, p.z)
+    };
     let mut last: Vec<Vec3> = cars.iter().map(|(_, car)| position(&app, *car)).collect();
+    let mut last_front: Vec<Vec2> = cars
+        .iter()
+        .zip(&halves)
+        .map(|((_, car), half)| front(app.world().get::<Transform>(*car).unwrap(), *half))
+        .collect();
+    let mut red_since = RedSince::new(app.world().resource::<SignalNetwork>());
+    let mut ran_red = Vec::new();
+    let mut crossings = 0;
+    let mut waited = vec![false; cars.len()];
     let mut travelled = vec![0.0_f32; cars.len()];
     let mut outside = vec![(0.0_f32, Vec2::ZERO, 0_usize); cars.len()];
     let mut on_island = vec![false; cars.len()];
     let mut still = vec![0_usize; cars.len()];
     let mut longest_still = vec![0_usize; cars.len()];
     let mut frames_at_a_red_light = 0;
+    // 等紅燈的車頭最多過了停止線幾公尺（決定要停的車滑過線，照規則停在那裡）
+    let mut deepest_wait = 0.0_f32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let per_second = fps as usize;
     // 三分鐘
     for frame in 0..per_second * 180 {
         app.update();
-        for (i, (_, car)) in cars.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let now = frame as f32 / fps;
+        let network = app.world().resource::<SignalNetwork>();
+        red_since.update(network, now);
+        for (i, (name, car)) in cars.iter().enumerate() {
             let transform = *app.world().get::<Transform>(*car).unwrap();
             let pos = transform.translation;
+            let state = app.world().get::<NpcVehicle>(*car).unwrap().state;
+            let front_now = front(&transform, halves[i]);
+            let forward = transform.forward();
+            let forward = Vec2::new(forward.x, forward.z);
+            for (site, approach) in stop_lines_crossed(network, last_front[i], front_now, forward) {
+                crossings += 1;
+                // 等紅燈的車滑過線是照規則停在那裡，過了多深另外檢查
+                if matches!(state, NpcState::WaitingAtLight { .. }) {
+                    continue;
+                }
+                if let Some(since) = red_since.0[site][approach.group] {
+                    if now - since > RED_CROSSING_GRACE {
+                        ran_red.push(format!(
+                            "{name} 的車在第 {now:.1} 秒越過往 {:?} 的停止線（紅燈亮了 {:.1} 秒）",
+                            approach.heading,
+                            now - since
+                        ));
+                    }
+                }
+            }
+            last_front[i] = front_now;
             let step = pos.distance(last[i]);
             travelled[i] += step;
             last[i] = pos;
@@ -133,22 +323,26 @@ fn keeps_moving_and_stays_on_the_road(fps: f32) {
             on_island[i] |= islands
                 .iter()
                 .any(|rect| rect.contains(Vec2::new(pos.x, pos.z)));
-            if app.world().get::<NpcVehicle>(*car).unwrap().state == NpcState::WaitingAtLight {
+            if let NpcState::WaitingAtLight { distance } = state {
                 frames_at_a_red_light += 1;
+                waited[i] = true;
+                deepest_wait = deepest_wait.max(-distance);
             }
         }
     }
+    // 最長的紅燈之外，再給前車起步、排在後面等的時間
+    let stuck = longest_red(app.world().resource::<SignalNetwork>()) + 10.0;
     for (i, (name, _)) in cars.iter().enumerate() {
         assert!(
             travelled[i] > 450.0,
             "{fps} fps：{name} 的車三分鐘只走了 {} m",
             travelled[i]
         );
-        // 一次紅燈是 10 秒；停超過 40 秒就是卡住了
+        #[allow(clippy::cast_precision_loss)]
+        let still_seconds = longest_still[i] as f32 / fps;
         assert!(
-            longest_still[i] < per_second * 40,
-            "{fps} fps：{name} 的車連續停了 {} 秒",
-            longest_still[i] / per_second
+            still_seconds < stuck,
+            "{fps} fps：{name} 的車連續停了 {still_seconds} 秒"
         );
         // 車身四個角都在路的範圍內（立面線之間，人行道也算），沒有開進街廓；也沒有開上分隔島
         let (distance, corner, frame) = outside[i];
@@ -162,6 +356,19 @@ fn keeps_moving_and_stays_on_the_road(fps: f32) {
         assert!(!on_island[i], "{fps} fps：{name} 的車開上了分隔島");
     }
     assert!(frames_at_a_red_light > 0, "{fps} fps：沒有車等過紅燈");
+    for (i, (name, _)) in cars.iter().enumerate() {
+        assert!(waited[i], "{fps} fps：{name} 的車沒等過紅燈");
+    }
+    // 闖紅燈的檢查要真的看得到車過線，不然一定空過
+    assert!(
+        crossings > 20,
+        "{fps} fps：三分鐘只過了 {crossings} 條停止線"
+    );
+    assert!(ran_red.is_empty(), "{fps} fps：\n{}", ran_red.join("\n"));
+    assert!(
+        deepest_wait <= 0.5,
+        "{fps} fps：等紅燈的車頭過了停止線 {deepest_wait} m"
+    );
 }
 
 /// 車身（長方體碰撞體，half 是半長寬高）的四個角離路的範圍最遠幾公尺，和那個角的位置；
@@ -189,8 +396,10 @@ pub(super) fn body_outside_roads(roads: &[Rect], transform: &Transform, half: Ve
         })
 }
 
-/// 中華路那台從成都路口往北開（它的車道離號誌太遠，不會被紅燈攔下）；在它前面 100 m 橫一個 30 m 寬、
-/// 繞不過去的方塊，另外掛上 extra。跑半分鐘，回傳車身中心離方塊（朝南那一面）最近幾公尺
+/// 中華路那台從成都路口中央往北開；在它前面 100 m 橫一個 30 m 寬、繞不過去的方塊，另外掛上 extra。
+/// 跑半分鐘，回傳車身中心離方塊（朝南那一面）最近幾公尺。這條車道下一條往北的停止線在武昌街口
+/// （方塊再往北 38.5 m），所以車在方塊前停下來只會是因為方塊，不會是紅燈：還沒到方塊就等紅燈的話報錯，
+/// 免得把紅燈停車當成避障停車
 fn closest_approach_to_a_block_across_the_road(top: f32, extra: impl Bundle) -> f32 {
     let mut app = traffic_app();
     let layout = crate::world::ximending_layout();
@@ -212,6 +421,11 @@ fn closest_approach_to_a_block_across_the_road(top: f32, extra: impl Bundle) -> 
         app.update();
         let pos = app.world().get::<Transform>(car).unwrap().translation;
         closest = closest.min(pos.z - (block.z + 0.5));
+        let state = app.world().get::<NpcVehicle>(car).unwrap().state;
+        assert!(
+            pos.z < block.z || !matches!(state, NpcState::WaitingAtLight { .. }),
+            "車在方塊前的 {pos} 等紅燈"
+        );
     }
     closest
 }

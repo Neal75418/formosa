@@ -18,7 +18,8 @@ use super::plazas::{
     clip_plaza, disjoint, fill_gaps, outside_of, plaza_frontage_lines, PlazaPiece, MAX_FILL_ROUNDS,
 };
 use super::section::{check_sections, resolve_section, BandKind, Section};
-use super::surfaces::{find_crossings, lane_markings, road_surfaces, Crossing, Marking, Surface};
+use super::signals::{CrossingSignal, MidblockSignal};
+use super::surfaces::{find_crossings, road_surfaces, Crossing, Surface};
 use crate::world::{MapBounds, FLOOR_HEIGHT};
 
 /// 資料檔的一筆錯誤（訊息指出是哪一筆）
@@ -49,6 +50,9 @@ pub struct Junction {
     /// 北、南、西、東：那一側真的有路伸出交會路的路緣（T 字路口有一側是 false）
     pub arms: [bool; 4],
 }
+
+/// 路口，與南北向、東西向的路各自搆得到它的路段（`MapLayout::segments` 的索引）
+pub(super) type JunctionReach<'a> = (Junction, [(&'a Street, Vec<usize>); 2]);
 
 /// NPC 車路線：依序經過的點
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +103,10 @@ pub struct MapLayout {
     pub grid: GridSpec,
     /// 有號誌的路口（斑馬線也畫在這些路口）
     pub signals: Vec<Junction>,
+    /// 行人穿越號誌（車行道×徒步街）
+    pub crossing_signals: Vec<CrossingSignal>,
+    /// 路段中間的行人穿越號誌
+    pub midblock_signals: Vec<MidblockSignal>,
     /// NPC 車路線
     pub routes: Vec<NpcRoute>,
     /// 地標：有名字、各有造型的那幾棟
@@ -136,7 +144,7 @@ impl MapLayout {
             Ok(crossings) => layout.crossings = crossings,
             Err(reasons) => errors.extend(reasons.into_iter().map(MapError)),
         }
-        layout.signals = layout.resolve_junctions("號誌", &osm.signal_junctions, &mut errors);
+        layout.resolve_signals(osm, &mut errors);
         layout.routes = layout.resolve_routes(&own.npc_routes, &mut errors);
         layout.buildings = layout.resolve_landmarks(&osm.landmarks, &own.landmarks, &mut errors);
         if !errors.is_empty() {
@@ -174,6 +182,8 @@ impl MapLayout {
             streets: build_streets(&osm.roads),
             crossings: Vec::new(),
             signals: Vec::new(),
+            crossing_signals: Vec::new(),
+            midblock_signals: Vec::new(),
             routes: Vec::new(),
             buildings: Vec::new(),
             street_buildings: Vec::new(),
@@ -204,11 +214,6 @@ impl MapLayout {
         road_surfaces(&self.segments, &self.sections, &self.crossings)
     }
 
-    /// 整個路網的車道標線
-    pub fn lane_markings(&self) -> Vec<Marking> {
-        lane_markings(&self.segments, &self.sections, &self.crossings)
-    }
-
     /// 所有的路
     pub fn streets(&self) -> &[Street] {
         &self.streets
@@ -220,7 +225,7 @@ impl MapLayout {
             .unwrap_or_else(|| panic!("地圖沒有「{name}」這條路"))
     }
 
-    fn find_street(&self, name: &str) -> Option<&Street> {
+    pub(super) fn find_street(&self, name: &str) -> Option<&Street> {
         self.streets.iter().find(|s| s.name == name)
     }
 
@@ -258,6 +263,11 @@ impl MapLayout {
     /// 兩條路（一南北、一東西，順序不拘）的路口。交點要落在雙方各自某一段的範圍內，
     /// 或離段端不超過另一條路的半寬
     pub fn junction(&self, a: &str, b: &str) -> Result<Junction, String> {
+        self.junction_reach(a, b).map(|(junction, _)| junction)
+    }
+
+    /// 同 `junction`，另外回傳南北向、東西向的路，和它們各自搆得到這個路口的路段
+    pub(super) fn junction_reach(&self, a: &str, b: &str) -> Result<JunctionReach<'_>, String> {
         let first = self
             .find_street(a)
             .ok_or_else(|| format!("沒有「{a}」這條路"))?;
@@ -270,65 +280,44 @@ impl MapLayout {
             _ => return Err(format!("「{a}」和「{b}」不是一南北、一東西")),
         };
         // 只看搆得到這個路口的路段：同名路在別處的另一段不算
-        let ns_segments: Vec<&RoadSegmentSpec> = self
-            .segments_of(&ns.name)
-            .filter(|s| segment_reaches(s.from, s.to, ew.at, ew.width / 2.0))
-            .collect();
-        let ew_segments: Vec<&RoadSegmentSpec> = self
-            .segments_of(&ew.name)
-            .filter(|s| segment_reaches(s.from, s.to, ns.at, ns.width / 2.0))
-            .collect();
+        let reaching = |street: &Street, cross: &Street| -> Vec<usize> {
+            (0..self.segments.len())
+                .filter(|&i| {
+                    let s = &self.segments[i];
+                    s.street == street.name
+                        && segment_reaches(s.from, s.to, cross.at, cross.width / 2.0)
+                })
+                .collect()
+        };
+        let (ns_segments, ew_segments) = (reaching(ns, ew), reaching(ew, ns));
         if !ns_segments.is_empty() && !ew_segments.is_empty() {
             // 那一側有路：某一段伸出交會路的路緣超過浮點容差
+            let reaches_past = |segments: &[usize], edge: f32, before: bool| {
+                segments.iter().any(|&i| {
+                    let s = &self.segments[i];
+                    if before {
+                        s.from < edge - JUNCTION_EPSILON
+                    } else {
+                        s.to > edge + JUNCTION_EPSILON
+                    }
+                })
+            };
             let arms = [
-                ns_segments
-                    .iter()
-                    .any(|s| s.from < ew.at - ew.width / 2.0 - JUNCTION_EPSILON),
-                ns_segments
-                    .iter()
-                    .any(|s| s.to > ew.at + ew.width / 2.0 + JUNCTION_EPSILON),
-                ew_segments
-                    .iter()
-                    .any(|s| s.from < ns.at - ns.width / 2.0 - JUNCTION_EPSILON),
-                ew_segments
-                    .iter()
-                    .any(|s| s.to > ns.at + ns.width / 2.0 + JUNCTION_EPSILON),
+                reaches_past(&ns_segments, ew.at - ew.width / 2.0, true),
+                reaches_past(&ns_segments, ew.at + ew.width / 2.0, false),
+                reaches_past(&ew_segments, ns.at - ns.width / 2.0, true),
+                reaches_past(&ew_segments, ns.at + ns.width / 2.0, false),
             ];
-            Ok(Junction {
+            let junction = Junction {
                 center: Vec3::new(ns.at, 0.0, ew.at),
                 ns_width: ns.width,
                 ew_width: ew.width,
                 arms,
-            })
+            };
+            Ok((junction, [(ns, ns_segments), (ew, ew_segments)]))
         } else {
             Err(format!("「{}」和「{}」沒有交會", ns.name, ew.name))
         }
-    }
-
-    fn segments_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a RoadSegmentSpec> + 'a {
-        self.segments.iter().filter(move |s| s.street == name)
-    }
-
-    /// 一串「兩條路名」解析成路口；解析不了或重複的記成錯誤（例如「斑馬線 #2（中華路×成都路）：…」）
-    fn resolve_junctions(
-        &self,
-        kind: &str,
-        pairs: &[(String, String)],
-        errors: &mut Vec<MapError>,
-    ) -> Vec<Junction> {
-        let mut junctions: Vec<(usize, Junction)> = Vec::new();
-        for (i, (a, b)) in pairs.iter().enumerate() {
-            match self.junction(a, b) {
-                Ok(j) => match junctions.iter().find(|(_, seen)| seen.center == j.center) {
-                    Some((first, _)) => errors.push(MapError(format!(
-                        "{kind} #{i}（{a}×{b}）：和 #{first} 是同一個路口"
-                    ))),
-                    None => junctions.push((i, j)),
-                },
-                Err(reason) => errors.push(MapError(format!("{kind} #{i}（{a}×{b}）：{reason}"))),
-            }
-        }
-        junctions.into_iter().map(|(_, j)| j).collect()
     }
 
     /// 依名稱取 NPC 路線（名稱寫在程式裡，打錯字時在這裡 panic）

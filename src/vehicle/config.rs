@@ -314,16 +314,6 @@ pub struct NpcDrivingConfig {
     pub stuck_timeout: f32,
     /// 倒車超時（秒）
     pub reverse_timeout: f32,
-    /// 紅綠燈偵測距離平方
-    pub traffic_light_detect_dist_sq: f32,
-    /// 紅綠燈正前方 dot 閾值
-    pub traffic_light_forward_dot: f32,
-    /// 號誌要多正對車頭才算數：號誌正面和車頭方向的內積要小於這個值。
-    /// 要比 −0.707（45°）小，斜著開的車才不會同時被南北向、東西向兩組號誌擋住——
-    /// 兩組的紅燈時段互補，都擋得住的話車會永遠等下去
-    pub traffic_light_facing_dot: f32,
-    /// 紅綠燈等待超時（秒）
-    pub traffic_light_wait_timeout: f32,
     /// 轉向 P 控制增益
     pub steering_p_gain: f32,
     /// 障礙物射線前方偏移
@@ -347,10 +337,6 @@ impl Default for NpcDrivingConfig {
             stuck_speed_threshold: 1.0,
             stuck_timeout: 2.0,
             reverse_timeout: 3.0,
-            traffic_light_detect_dist_sq: 400.0,
-            traffic_light_forward_dot: 0.3,
-            traffic_light_facing_dot: -0.8,
-            traffic_light_wait_timeout: 30.0,
             steering_p_gain: 2.0,
             ray_forward_offset: 2.0,
         }

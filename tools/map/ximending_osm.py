@@ -350,7 +350,7 @@ def build_layout(meta, pois, ways, buildings, signals):
                "oneway": oneway_in_range(name, ways, axis, real[name], width[name] / 2, r0, r1) if kind == "road" else None}
         seg["x" if axis == 1 else "z"] = (fx if axis == 1 else fz)(real[name])
         segments.append(seg)
-    signals_out = classify_signals(signals, segments, fx, fz, (gx0, gx1, gz0, gz1))
+    signals_out = classify_signals(signals, segments, fx, fz, (gx0, gx1, gz0, gz1), crossing_lines(ways, game))
     plazas = plaza_areas(ways, game, (gx0, gx1, gz0, gz1))
     diagonal = diagonal_steps(ways, game, segments)
     if diagonal:
@@ -457,11 +457,35 @@ def diagonal_steps(ways, game, segments):
     return {"id": DIAGONAL_ID, "name": None, "rects": rows}
 
 
-def classify_signals(signals, segments, fx, fz, bounds):
+def crossing_lines(ways, game):
+    """OSM 的穿越道（footway=crossing），換成遊戲座標的折線"""
+    return [[game(p) for p in pts] for t, pts in ways if t.get("footway") == "crossing" and len(pts) > 1]
+
+
+def crossing_on_centerline(lines, seg, along, search=15.0):
+    """橫過 seg 中線的穿越道和中線的交點（沿路座標），離 along 不超過 search 的取最近的；沒有是 None"""
+    ns = seg["axis"] == "z"
+    center = seg["x"] if ns else seg["z"]
+    best = None
+    for line in lines:
+        for (x0, z0), (x1, z1) in zip(line, line[1:]):
+            # 橫向座標（南北向的路是 X、東西向是 Z）跨過中線的那一小段才算
+            a0, a1 = (x0, x1) if ns else (z0, z1)
+            if a0 == a1 or (a0 - center) * (a1 - center) > 0:
+                continue
+            t = (center - a0) / (a1 - a0)
+            pos = z0 + t * (z1 - z0) if ns else x0 + t * (x1 - x0)
+            if abs(pos - along) <= search and (best is None or abs(pos - along) < abs(best - along)):
+                best = pos
+    return best
+
+
+def classify_signals(signals, segments, fx, fz, bounds, lines):
     """號誌點（每個路口各方向各一個）→ 合併到實際存在的交會處
 
     - 車道×車道＝路口號誌；車道×徒步街＝行人穿越號誌
-    - 找不到交會處的（例如 6 號出口廣場穿越成都路）列為獨立的行人穿越號誌，記錄所在路段
+    - 找不到交會處的（例如 6 號出口廣場穿越成都路）是路段中間的行人穿越號誌：沿路前後 15 m 內找橫過那條路中線的
+      穿越道（lines），位置取穿越道和中線的交點；找不到的不收，記下原因（可能是沒進地圖的路口）
     """
     ns = [s for s in segments if s["axis"] == "z"]
     ew = [s for s in segments if s["axis"] == "x"]
@@ -508,9 +532,19 @@ def classify_signals(signals, segments, fx, fz, bounds):
     for s in standalone:
         if all(abs(s["at"][0] - d["at"][0]) + abs(s["at"][1] - d["at"][1]) > 20 for d in dedup):
             dedup.append(s)
+    midblocks, skipped = [], []
+    for s in dedup:
+        seg = next(sg for sg in segments if sg["name"] == s["on"])
+        x, z = s["at"]
+        at = crossing_on_centerline(lines, seg, z if seg["axis"] == "z" else x)
+        if at is None:
+            skipped.append(f"{s['on']} ({x}, {z})：附近沒有橫過這條路的穿越道，可能是沒進地圖的路口，略過")
+        elif not any(m["street"] == s["on"] and abs(m["at"] - at) < 0.05 for m in midblocks):
+            midblocks.append({"street": s["on"], "at": round(at, 1), "signal": [x, z]})
     return {"intersections": sorted([list(k) for k, v in hits.items() if v == "intersection"]),
             "crossings": sorted([list(k) for k, v in hits.items() if v == "crossing"]),
-            "standalone_crossings": dedup}
+            "midblocks": sorted(midblocks, key=lambda m: (m["street"], m["at"])),
+            "skipped": skipped}
 
 
 def compute_stats(buildings, ns3, ew3, segments):
@@ -644,8 +678,9 @@ def svg_plan(ways, buildings, layout, game):
         o.append(f'<circle cx="{(seg_x[nx] - X0) * S:.1f}" cy="{(seg_z[nz] - ZA) * S + 70:.1f}" r="9" fill="#2a9d8f" stroke="#fff" stroke-width="2"/>')
     for nx, nz in layout["signals"]["crossings"]:
         o.append(f'<rect x="{(seg_x[nx] - X0) * S - 7:.1f}" y="{(seg_z[nz] - ZA) * S + 63:.1f}" width="14" height="14" fill="#8ecae6" stroke="#fff" stroke-width="2"/>')
-    for sc in layout["signals"]["standalone_crossings"]:
-        o.append(f'<rect x="{(sc["at"][0] - X0) * S - 7:.1f}" y="{(sc["at"][1] - ZA) * S + 63:.1f}" width="14" height="14" fill="#8ecae6" stroke="#1d3557" stroke-width="2"/>')
+    for mb in layout["signals"]["midblocks"]:
+        mx, mz = (seg_x[mb["street"]], mb["at"]) if mb["street"] in seg_x else (mb["at"], seg_z[mb["street"]])
+        o.append(f'<rect x="{(mx - X0) * S - 7:.1f}" y="{(mz - ZA) * S + 63:.1f}" width="14" height="14" fill="#8ecae6" stroke="#1d3557" stroke-width="2"/>')
     o.append(f'<rect x="{(W0 - X0) * S:.1f}" y="{(Z0 - ZA) * S + 70:.1f}" width="{(W1 - W0) * S:.1f}" height="{(Z1 - Z0) * S:.1f}" fill="none" stroke="#d62828" stroke-width="4"/>')
     for name, v in layout["landmarks"].items():
         if "rect" in v:
@@ -753,6 +788,13 @@ def ron_text(layout):
     for a, c in layout["signals"]["intersections"]:
         ns, ew = (a, c) if a in ns_names else (c, a)
         out.append(f'        ("{ns}", "{ew}"),')
+    out += ["    ],", "    // 行人穿越號誌（車行道×徒步街）：兩條路名（南北向, 東西向）", "    crossing_signals: ["]
+    for a, c in layout["signals"]["crossings"]:
+        ns, ew = (a, c) if a in ns_names else (c, a)
+        out.append(f'        ("{ns}", "{ew}"),')
+    out += ["    ],", "    // 路段中間的行人穿越號誌：路名與沿路座標（OSM 穿越道和路中線的交點）", "    midblock_signals: ["]
+    for mb in layout["signals"]["midblocks"]:
+        out.append(f'        (street: "{mb["street"]}", at: {ron_num(mb["at"])}),')
     out += ["    ],", "    // 地標的輪廓：外接矩形與 OSM 標的樓層數（沒標是 None）", "    landmarks: ["]
     for name, lm in layout["landmarks"].items():
         if "rect" not in lm:
@@ -855,7 +897,10 @@ def main():
         print(f"  {s['name']} {pos}：{s['from']:.1f}〜{s['to']:.1f}，寬 {s['width']:g} m，{s['kind']}，單行 {s['oneway']}")
     sg = layout["signals"]
     print(f"路口號誌 {len(sg['intersections'])}：{sg['intersections']}")
-    print(f"行人穿越號誌 {len(sg['crossings'])}：{sg['crossings']}；獨立穿越 {sg['standalone_crossings']}")
+    print(f"行人穿越號誌 {len(sg['crossings'])}：{sg['crossings']}")
+    print(f"路段中間的行人穿越號誌 {len(sg['midblocks'])}：{sg['midblocks']}")
+    for note in sg["skipped"]:
+        print(f"  {note}")
     print(f"徒步廣場 {len(layout['plazas'])} 塊：{[(p['id'], p['name'], len(p['rects'])) for p in layout['plazas']]}")
     print(f"統計：核心 OSM 建築 {stats['core_buildings']} 棟、覆蓋街廓 {stats['core_block_coverage']:.1%}、"
           f"有樓層 {stats['levels_tagged_ratio']:.0%}、樓層中位數 {stats['levels_median']}、臨街面 {stats['frontage_m']:.0f} m、紅樓東西比例 {stats['hanzhong_red_house_x_scale']}")

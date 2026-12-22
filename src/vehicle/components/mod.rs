@@ -17,7 +17,7 @@ mod visuals;
 
 // 重新導出所有公開項目
 pub use self::core::{Vehicle, VehicleId, VehicleMaterials, VehiclePhysicsMode, VehicleType};
-pub use npc::{NpcState, NpcVehicle};
+pub use npc::{NpcState, NpcVehicle, SignalChoice, SignalDecision};
 pub use physics::{
     VehicleBodyDynamics, VehicleBraking, VehicleDrift, VehicleInput, VehicleLean, VehiclePowerBand,
     VehicleSteering,

@@ -454,7 +454,7 @@ pub const INITIAL_TRAFFIC: [(&str, VehicleType, Color); 5] = [
 ];
 
 /// 系統：開場時照 `INITIAL_TRAFFIC` 每一列放一台 NPC 車，停在路線的第一個轉角、車頭朝第二個。
-/// 紅綠燈由 `spawn_world_traffic_lights` 生成
+/// 號誌由 `spawn_signals` 生成
 pub fn spawn_initial_traffic(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,

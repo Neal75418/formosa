@@ -4,7 +4,6 @@ use super::*;
 use crate::core::COLLISION_GROUP_STATIC;
 use crate::vehicle::{NpcVehicle, VehiclePreset};
 use crate::world::{segment_rect, MapLayout, NpcRoute, SurfaceKind, CURB_WIDTH};
-use std::f32::consts::PI;
 use std::sync::Arc;
 
 /// 車停在原點、車頭朝北（−Z），目標在 target：導航一次後的轉向輸入
@@ -84,33 +83,53 @@ fn cruising_npc_lets_off_the_throttle_above_its_cruising_speed() {
     assert_eq!(cruising_throttle(0.35, &slow), 0.0);
 }
 
-/// 測試用的駕駛：正式的 `npc_vehicle_ai` 要有 Rapier 才跑，這裡只照車目前的狀態行動。
-/// 狀態由測試自己設：不看障礙物，也不會因為紅燈進入等紅燈（已經在等的車照樣看號誌決定何時走）
+/// 測試用的駕駛：正式的 `npc_vehicle_ai` 要有 Rapier 才跑，這裡不看障礙物，其餘照正式的順序：
+/// 有號誌時先看號誌，再照狀態行動。沒有號誌時狀態由測試自己設
 fn act(
     time: Res<Time>,
     config: Res<VehicleConfig>,
-    lights: Query<(&Transform, &TrafficLight), Without<NpcVehicle>>,
-    mut query: Query<(&mut NpcVehicle, &mut Transform, &Vehicle, &mut VehicleInput)>,
+    weather: Res<WeatherState>,
+    network: Option<Res<SignalNetwork>>,
+    mut query: Query<(
+        &mut NpcVehicle,
+        &mut Transform,
+        &Vehicle,
+        &VehicleBraking,
+        &mut VehicleInput,
+    )>,
 ) {
-    for (mut npc, mut transform, vehicle, mut input) in &mut query {
+    for (mut npc, mut transform, vehicle, braking, mut input) in &mut query {
+        let max_decel = npc_full_brake(braking, None, None, &weather, &config);
+        if let Some(network) = &network {
+            heed_signals(
+                &mut npc,
+                &transform,
+                vehicle,
+                max_decel,
+                network,
+                &config.npc,
+            );
+        }
         act_on_state(
             &mut npc,
             &mut transform,
             vehicle,
             &mut input,
-            &lights,
+            max_decel,
             time.delta_secs(),
             &config,
         );
     }
 }
 
-/// 一台上路的 NPC 車：每呼叫一次 `step` 跑一幀（1/60 秒）。
+/// 一台上路的 NPC 車：每呼叫一次 `step` 跑一幀（預設 1/60 秒）。
 /// 只有「照狀態行動」和運動兩個系統、單執行緒跑，一圈幾千幀才跑得快
 struct TestDrive {
     world: World,
     schedule: Schedule,
     car: Entity,
+    /// 一幀幾秒
+    dt: f32,
 }
 
 impl TestDrive {
@@ -142,14 +161,30 @@ impl TestDrive {
             world,
             schedule,
             car,
+            dt: 1.0 / 60.0,
         }
+    }
+
+    /// 每秒 fps 幀
+    fn with_fps(mut self, fps: f32) -> Self {
+        self.dt = 1.0 / fps;
+        self
+    }
+
+    /// 路上有號誌：每幀先走號誌，車照號誌開
+    fn with_signals(mut self, network: SignalNetwork) -> Self {
+        self.world.insert_resource(network);
+        self
     }
 
     /// 跑一幀：回傳 (位置, 正要去第幾個點)
     fn step(&mut self) -> (Vec3, usize) {
         self.world
             .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            .advance_by(std::time::Duration::from_secs_f32(self.dt));
+        if let Some(mut network) = self.world.get_resource_mut::<SignalNetwork>() {
+            network.advance(self.dt);
+        }
         self.schedule.run(&mut self.world);
         (
             self.world.get::<Transform>(self.car).unwrap().translation,
@@ -175,7 +210,7 @@ fn npc_car_turns_towards_a_waypoint_on_either_side_and_reaches_it() {
     }
 }
 
-/// 車以每秒 10 m 往北開，接著 10 秒都處在 state 這個狀態（前方 15 m 有一盞對著它的紅燈）：
+/// 車以每秒 10 m 往北開，接著 10 秒都處在 state 這個狀態：
 /// 回傳 (往北最遠開到幾公尺, 最後停在往北幾公尺, 最後的車速)
 fn hold_state_for_ten_seconds(state: NpcState) -> (f32, f32, f32) {
     let far_north = Vec3::new(0.0, 0.5, -500.0);
@@ -185,14 +220,6 @@ fn hold_state_for_ten_seconds(state: NpcState) -> (f32, f32, f32) {
         vec![far_north],
         0,
     );
-    drive.world.spawn((
-        Transform::from_xyz(0.0, 0.5, -15.0).with_rotation(Quat::from_rotation_y(PI)),
-        TrafficLight {
-            state: TrafficLightState::Red,
-            timer: Timer::from_seconds(1000.0, TimerMode::Once),
-            ..default()
-        },
-    ));
     drive
         .world
         .get_mut::<Vehicle>(drive.car)
@@ -216,11 +243,7 @@ fn hold_state_for_ten_seconds(state: NpcState) -> (f32, f32, f32) {
 
 #[test]
 fn npc_car_told_to_stop_brakes_to_a_halt_and_stays_there() {
-    for state in [
-        NpcState::Braking,
-        NpcState::Stopped,
-        NpcState::WaitingAtLight,
-    ] {
+    for state in [NpcState::Braking, NpcState::Stopped] {
         let (furthest, north, speed) = hold_state_for_ten_seconds(state);
         // 踩煞車約 2.6 m 停住；不踩、只靠滑行要 6 m
         assert!(furthest < 4.0, "{state:?}：滑了 {furthest} m 才停");
@@ -261,66 +284,6 @@ fn stopping_npc_releases_the_brake_once_it_would_mean_reverse() {
 fn reversing_npc_car_backs_up() {
     let (_, north, speed) = hold_state_for_ten_seconds(NpcState::Reversing);
     assert!(north < -1.0 && speed < 0.0, "往北 {north} m、車速 {speed}");
-}
-
-/// 車在原點、車頭朝 heading（x 是東、y 是南）；正前方 10 m 立著兩支號誌，一支正對往北的車（管南北向）、
-/// 一支正對往東的車（管東西向），燈號分別是 ns、ew：這台車要不要停
-fn held_by_lights(heading: Vec2, ns: TrafficLightState, ew: TrafficLightState) -> bool {
-    use bevy::ecs::system::RunSystemOnce;
-
-    let forward = Vec3::new(heading.x, 0.0, heading.y).normalize();
-    let ahead = forward * 10.0;
-    let light = |state| TrafficLight { state, ..default() };
-    let mut world = World::new();
-    // 號誌的正面（本地 −Z）朝南：正對往北開的車
-    world.spawn((
-        Transform::from_translation(ahead).with_rotation(Quat::from_rotation_y(PI)),
-        light(ns),
-    ));
-    // 號誌的正面朝西：正對往東開的車
-    world.spawn((
-        Transform::from_translation(ahead).with_rotation(Quat::from_rotation_y(PI / 2.0)),
-        light(ew),
-    ));
-    world
-        .run_system_once(
-            move |lights: Query<(&Transform, &TrafficLight), Without<NpcVehicle>>| {
-                should_stop_for_traffic_light(
-                    Vec3::ZERO,
-                    forward,
-                    &lights,
-                    &NpcDrivingConfig::default(),
-                )
-            },
-        )
-        .unwrap()
-}
-
-#[test]
-fn npc_car_obeys_the_light_that_faces_it() {
-    use TrafficLightState::{Green, Red, Yellow};
-    let north = Vec2::NEG_Y;
-    assert!(held_by_lights(north, Red, Green));
-    assert!(held_by_lights(north, Yellow, Green));
-    assert!(!held_by_lights(north, Green, Red), "橫向的紅燈不關它的事");
-    assert!(held_by_lights(Vec2::X, Green, Red));
-    assert!(!held_by_lights(Vec2::X, Red, Green));
-    // 車頭偏了 20° 還是要看它那一向的號誌
-    let off_north = Vec2::from_angle(20.0_f32.to_radians()).rotate(north);
-    assert!(held_by_lights(off_north, Red, Green));
-}
-
-#[test]
-fn npc_car_at_any_heading_is_never_held_by_both_signal_phases() {
-    // 南北向和東西向的紅燈時段互補：兩組都擋得住同一台車的話，它永遠等不到綠燈
-    use TrafficLightState::{Green, Red};
-    for degrees in (0..360).step_by(5) {
-        let heading = Vec2::from_angle((degrees as f32).to_radians());
-        assert!(
-            !(held_by_lights(heading, Red, Green) && held_by_lights(heading, Green, Red)),
-            "車頭朝 {degrees}° 時兩組號誌都擋得住它"
-        );
-    }
 }
 
 /// 車行道的範圍：拼路面函式產出的車行道（路口裡交會路接進來、補上人行道與分隔島斷口的部分也在內）
@@ -636,3 +599,7 @@ fn npc_vehicles_clamped_to_map_bounds() {
 // 整張地圖一起跑的車流測試（號誌、Rapier、其他車）
 #[path = "npc_traffic_tests.rs"]
 mod traffic;
+
+// 照號誌停：找停止線、停不停、照速度曲線停在線前
+#[path = "npc_signals_tests.rs"]
+mod signals;

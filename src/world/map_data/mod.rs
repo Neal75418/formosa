@@ -9,6 +9,8 @@
 //! - `plazas`：徒步廣場怎麼排（裁掉路與地標、前庭、補縫、互不重疊）
 //! - `props`：西門町街道上的東西（路燈、看板、路邊的車……）放哪裡
 //! - `section`：路的斷面（人行道、車行道、分隔島各在哪裡，車道幾線、往哪走）
+//! - `signals`：號誌點（路口、車行道×徒步街、路段中間）的解析與檢查
+//! - `signal_sites`：號誌點的幾何（每個開進來的方向的停止線與燈頭、全紅秒數、斑馬線、標線切斷）與整個路網的標線
 //! - `surfaces`：拼路面（路網拆成互不重疊的路面矩形）與標線
 
 mod arcades;
@@ -20,6 +22,8 @@ mod placement;
 mod plazas;
 mod props;
 mod section;
+mod signal_sites;
+mod signals;
 mod surfaces;
 #[cfg(test)]
 mod tests;
@@ -42,6 +46,12 @@ mod tests_routes;
 #[cfg(test)]
 mod tests_sections;
 #[cfg(test)]
+mod tests_signal_marks;
+#[cfg(test)]
+mod tests_signal_sites;
+#[cfg(test)]
+mod tests_signals;
+#[cfg(test)]
 mod tests_surface_rules;
 #[cfg(test)]
 mod tests_surfaces;
@@ -60,6 +70,8 @@ pub use props::*;
 // 非測試的程式只經過 MapLayout 的欄位用到斷面，沒有直接寫出這些型別的名字
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use section::*;
+pub use signal_sites::*;
+pub use signals::*;
 pub use surfaces::*;
 
 use bevy::prelude::*;

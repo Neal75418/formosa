@@ -211,6 +211,15 @@ fn handle_acceleration(
 /// 煞車輸入在車速高於這個值時是煞車，等於或低於時是倒車（玩家的 S 鍵兩用）
 pub(super) const BRAKE_TO_REVERSE_SPEED: f32 = 0.5;
 
+/// 煞車踩到底時的減速度（m/s²）：煞車輸入是幾成，減速度就是它的幾成
+pub(super) fn full_brake_decel(
+    braking: &VehicleBraking,
+    modifiers: &VehicleDynamicsModifiers,
+    effective_traction: f32,
+) -> f32 {
+    braking.brake_force * modifiers.brake * effective_traction
+}
+
 fn handle_braking(
     vehicle: &mut Vehicle,
     braking: &VehicleBraking,
@@ -218,10 +227,8 @@ fn handle_braking(
     frame: &VehiclePhysicsFrame,
 ) {
     if vehicle.current_speed > BRAKE_TO_REVERSE_SPEED {
-        let brake_decel = braking.brake_force
-            * frame.modifiers.brake
-            * input.brake_input
-            * frame.effective_traction;
+        let brake_decel = full_brake_decel(braking, frame.modifiers, frame.effective_traction)
+            * input.brake_input;
         vehicle.current_speed -= brake_decel * frame.dt;
         vehicle.current_speed = vehicle.current_speed.max(0.0);
     } else {
@@ -680,5 +687,24 @@ mod tests {
         assert_eq!(mods.brake, 1.0);
         assert_eq!(mods.traction, 1.0);
         assert_eq!(mods.nitro, 1.0);
+    }
+
+    #[test]
+    fn full_brake_bites_less_on_a_wet_road() {
+        // 煞車踩到底的減速度照抓地力打折：雨天比晴天煞得弱（玩家的車與 NPC 車共用）
+        let config = VehicleConfig::default();
+        let braking = crate::vehicle::VehiclePreset::car().braking;
+        let modifiers = VehicleDynamicsModifiers::new(None, None, None);
+        let rainy = WeatherState {
+            weather_type: WeatherType::Rainy,
+            intensity: 1.0,
+            ..default()
+        };
+        let traction =
+            |weather: &WeatherState| calculate_effective_traction(weather, &config, None);
+        let dry = full_brake_decel(&braking, &modifiers, traction(&WeatherState::default()));
+        let wet = full_brake_decel(&braking, &modifiers, traction(&rainy));
+        assert_eq!(dry, braking.brake_force);
+        assert!(wet < dry, "雨天 {wet}、晴天 {dry}");
     }
 }

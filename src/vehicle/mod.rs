@@ -7,6 +7,8 @@ mod config;
 mod effects;
 mod modifications;
 mod npc_ai;
+mod npc_signals;
+mod signal_control;
 mod spawning;
 mod systems;
 mod theft;
@@ -21,6 +23,7 @@ pub use config::*;
 pub use effects::*;
 pub use modifications::*;
 pub use npc_ai::*;
+pub use signal_control::*;
 pub use spawning::*;
 pub use systems::*;
 pub use theft::*;
@@ -53,11 +56,10 @@ impl Plugin for VehiclePlugin {
             // Startup
             .add_systems(Startup, setup_vehicle_effects)
             .add_systems(Startup, setup_vehicle_damage_effects)
+            // 號誌起始相位：每次啟動都不一樣
+            .insert_resource(SignalSeed(rand::random()))
             .add_systems(Startup, setup_traffic_lights)
-            .add_systems(
-                Startup,
-                spawn_world_traffic_lights.after(setup_traffic_lights),
-            )
+            .add_systems(Startup, spawn_signals.after(setup_traffic_lights))
             .add_systems(Startup, setup_theft_visuals)
             .add_systems(Startup, spawn_initial_traffic.after(world::setup_world))
             // Update
@@ -146,7 +148,7 @@ impl Plugin for VehiclePlugin {
                     .in_set(GameSet::Vehicle)
                     .run_if(in_state(AppState::InGame)),
             )
-            // 紅綠燈系統（不受暫停影響）
-            .add_systems(Update, traffic_light_cycle_system);
+            // 號誌系統（不受暫停影響）
+            .add_systems(Update, signal_control_system);
     }
 }

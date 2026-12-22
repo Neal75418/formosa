@@ -22,6 +22,8 @@ pub(super) const TEST_OSM: &str = r#"(
         ("西路", "北街"),
         ("東路", "南街"),
     ],
+    crossing_signals: [],
+    midblock_signals: [],
     landmarks: [
         (name: "大樓", rect: (min_x: 10.0, max_x: 34.0, min_z: 10.0, max_z: 30.0), levels: Some(4)),
         (name: "貼路樓", rect: (min_x: -43.0, max_x: -20.0, min_z: 4.0, max_z: 20.0), levels: Some(2)),
@@ -497,36 +499,6 @@ fn junction_arm_needs_a_segment_that_reaches_the_junction() {
     let layout = MapLayout::from_files(&osm, &test_own()).unwrap();
     let j = layout.junction("短街", "中街").unwrap();
     assert_eq!(j.arms, [true, false, true, false]);
-    assert_eq!(zebra_crossings(&j, 0.06).len(), 2);
-}
-
-#[test]
-fn zebra_crossings_sit_2_5m_outside_the_junction() {
-    // X、Z 都不是 0，寬度也不同：中心與兩條路寬各自對到正確的軸
-    let j = Junction {
-        center: Vec3::new(-55.0, 0.0, 50.0),
-        ns_width: 12.0,
-        ew_width: 16.0,
-        arms: [true; 4],
-    };
-    assert_eq!(
-        zebra_crossings(&j, 0.06),
-        vec![
-            (Vec3::new(-55.0, 0.06, 39.5), 12.0, true),
-            (Vec3::new(-55.0, 0.06, 60.5), 12.0, true),
-            (Vec3::new(-63.5, 0.06, 50.0), 16.0, false),
-            (Vec3::new(-46.5, 0.06, 50.0), 16.0, false),
-        ]
-    );
-}
-
-#[test]
-fn zebra_crossings_skip_sides_without_a_road() {
-    // T 字路口：短街×中街南邊沒有短街，只畫北、西、東
-    let j = test_layout().junction("短街", "中街").unwrap();
-    let crossings = zebra_crossings(&j, 0.06);
-    assert_eq!(crossings.len(), 3);
-    assert!(crossings.iter().all(|(c, _, _)| c.z < 6.0), "{crossings:?}");
 }
 
 // ============================================================================

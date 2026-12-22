@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::Collider;
 
 use super::map_rules::{built_world, layout_of, on_a_road, positions_of, xz};
-use crate::vehicle::{NpcVehicle, TrafficLight, Vehicle, INITIAL_TRAFFIC};
+use crate::vehicle::{NpcVehicle, SignalHead, Vehicle, INITIAL_TRAFFIC};
 use crate::world::{StreetFurniture, SurfaceKind};
 
 #[test]
@@ -74,13 +74,17 @@ fn every_npc_car_waits_on_the_first_corner_of_its_route_facing_the_next() {
 }
 
 #[test]
-fn four_traffic_lights_per_signal_junction() {
+fn one_signal_head_per_approach() {
+    // 每個號誌點每一個有車開進來的方向一支：路口 35、兩種行人穿越各 2
     let mut app = built_world();
     let layout = layout_of(&app);
-    assert_eq!(
-        positions_of::<TrafficLight>(&mut app).len(),
-        layout.signals.len() * 4
-    );
+    let approaches: usize = layout
+        .signal_sites()
+        .iter()
+        .map(|site| site.approaches.len())
+        .sum();
+    assert_eq!(approaches, 39);
+    assert_eq!(positions_of::<SignalHead>(&mut app).len(), approaches);
 }
 
 /// root 與它底下所有 mesh 的頂點裡，世界座標最低的高度
@@ -204,4 +208,61 @@ fn npc_obstacle_rays_see_only_cars_and_people_in_the_built_world() {
         "NPC 車的避障射線看得到這些不是車也不是人的東西（{} 個）：{wrong:#?}",
         wrong.len()
     );
+}
+
+#[test]
+fn zebra_stripes_are_built_where_the_layout_puts_them_on_two_shared_meshes() {
+    use crate::world::{MARKING_THICKNESS, ROAD_Y, ZEBRA_TOP};
+    use std::collections::{HashMap, HashSet};
+    // 每條條紋一片：水平範圍取到 mm；頂面在柏油上 ZEBRA_TOP。南北向、東西向的路各共用一個 mesh
+    #[allow(clippy::cast_possible_truncation)]
+    let key = |rect: Rect| {
+        let mm = |v: f32| (f64::from(v) * 1000.0).round() as i64;
+        (
+            mm(rect.min.x),
+            mm(rect.min.y),
+            mm(rect.max.x),
+            mm(rect.max.y),
+        )
+    };
+    let mut app = built_world();
+    let layout = layout_of(&app);
+    let mut expected: HashMap<_, usize> = HashMap::new();
+    for zebra in layout.signal_sites().iter().flat_map(|s| &s.zebras) {
+        for stripe in zebra.stripes() {
+            *expected.entry(key(stripe)).or_default() += 1;
+        }
+    }
+    assert!(expected.len() > 500, "只有 {} 條條紋", expected.len());
+    let world = app.world_mut();
+    let mut query = world.query::<(&Mesh3d, &GlobalTransform)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut built: HashMap<_, usize> = HashMap::new();
+    let mut handles = HashSet::new();
+    for (mesh, transform) in query.iter(world) {
+        let Some(positions) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            .and_then(bevy::mesh::VertexAttributeValues::as_float3)
+        else {
+            continue;
+        };
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in positions {
+            min = min.min(Vec3::from(*p));
+            max = max.max(Vec3::from(*p));
+        }
+        let at = transform.translation();
+        // 條紋：MARKING_THICKNESS 厚、頂面在 ZEBRA_TOP 的薄片
+        if (max.y - min.y - MARKING_THICKNESS).abs() > 1e-4
+            || (at.y + max.y - (ROAD_Y + ZEBRA_TOP)).abs() > 1e-4
+        {
+            continue;
+        }
+        let rect = Rect::new(at.x + min.x, at.z + min.z, at.x + max.x, at.z + max.z);
+        *built.entry(key(rect)).or_default() += 1;
+        handles.insert(mesh.0.id());
+    }
+    assert_eq!(built, expected, "生成的條紋和佈局不一樣");
+    assert_eq!(handles.len(), 2, "條紋用了 {} 個 mesh", handles.len());
 }

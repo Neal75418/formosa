@@ -5,7 +5,6 @@
 use bevy::prelude::*;
 
 use super::file::RoadKind;
-use super::geometry::zebra_crossings;
 use super::layout::{MapLayout, PlacedBuilding};
 use super::placement::{curb_points, curb_points_by, CurbPoint};
 use crate::world::constants::{PAVING_LIFT, PUDDLE_THICKNESS, PUDDLE_TOP, ROAD_Y};
@@ -47,15 +46,6 @@ const NEON_SIGN_WALL_GAP: f32 = 0.1;
 const PARKED_SCOOTER_OFFSET: Vec2 = Vec2::new(7.0, 2.0);
 /// 出生點旁那台汽車相對出生點的位置 (x, z)：漢中街徒步區上
 const PARKED_CAR_OFFSET: Vec2 = Vec2::new(-8.0, -10.0);
-
-/// 斑馬線 (中心, 長度, 是否東西向)：每個號誌路口有路的那幾邊各一條，高度 y
-pub fn zebra_crossing_placements(layout: &MapLayout, y: f32) -> Vec<(Vec3, f32, bool)> {
-    layout
-        .signals
-        .iter()
-        .flat_map(|junction| zebra_crossings(junction, y))
-        .collect()
-}
 
 /// 路燈的位置：每一段路的兩側
 pub fn lamppost_points(layout: &MapLayout) -> Vec<CurbPoint> {

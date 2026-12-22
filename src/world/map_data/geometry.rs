@@ -3,14 +3,10 @@
 use bevy::prelude::*;
 
 use super::file::{RoadAxis, RoadSegmentSpec};
-use super::layout::Junction;
 use crate::world::MapBounds;
 
 /// 行人逃跑目標離越界線（地圖邊界）的距離
 pub const FLEE_INSET: f32 = 5.0;
-
-/// 斑馬線中心離交會路路緣的距離
-pub const ZEBRA_CROSSING_OFFSET: f32 = 2.5;
 
 /// 判斷交會、重疊時的浮點容差（公尺）
 pub const JUNCTION_EPSILON: f32 = 0.01;
@@ -175,36 +171,4 @@ pub fn clip_to_roads(mut rect: Rect, segments: &[RoadSegmentSpec]) -> Rect {
 /// 等同兩條路的路面矩形相接（含剛好碰到路緣）
 pub fn segment_reaches(from: f32, to: f32, t: f32, slack: f32) -> bool {
     t >= from - slack - JUNCTION_EPSILON && t <= to + slack + JUNCTION_EPSILON
-}
-
-/// 一個路口有路的那幾邊的斑馬線：(中心, 長度, 是否東西向)，順序北、南、西、東
-pub fn zebra_crossings(junction: &Junction, y: f32) -> Vec<(Vec3, f32, bool)> {
-    let c = junction.center;
-    let (ns, ew) = (junction.ns_width, junction.ew_width);
-    [
-        (
-            Vec3::new(c.x, y, c.z - ew / 2.0 - ZEBRA_CROSSING_OFFSET),
-            ns,
-            true,
-        ),
-        (
-            Vec3::new(c.x, y, c.z + ew / 2.0 + ZEBRA_CROSSING_OFFSET),
-            ns,
-            true,
-        ),
-        (
-            Vec3::new(c.x - ns / 2.0 - ZEBRA_CROSSING_OFFSET, y, c.z),
-            ew,
-            false,
-        ),
-        (
-            Vec3::new(c.x + ns / 2.0 + ZEBRA_CROSSING_OFFSET, y, c.z),
-            ew,
-            false,
-        ),
-    ]
-    .into_iter()
-    .zip(junction.arms)
-    .filter_map(|(crossing, has_road)| has_road.then_some(crossing))
-    .collect()
 }

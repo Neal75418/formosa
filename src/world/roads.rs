@@ -8,7 +8,7 @@ use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
 use super::constants::{LANE_LINE_TOP, MARKING_THICKNESS};
-use super::map_data::{Marking, MarkingColor};
+use super::map_data::{Marking, MarkingColor, RoadAxis, Zebra, ZEBRA_DEPTH, ZEBRA_STRIPE_WIDTH};
 
 /// 標記：騎樓底下的地磚（從立面線鋪到一樓的牆，和人行道同一個材質）
 #[derive(Component)]
@@ -77,97 +77,52 @@ pub fn spawn_lane_markings(
     }
 }
 
-/// 斑馬線每條條紋的中心與尺寸：條紋沿斑馬線延伸的方向（行人行走方向）排開、橫跨整條路；
-/// 每條沿車流方向長 5 m、沿行人行走方向寬 0.5 m
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-pub fn zebra_stripes(center: Vec3, length: f32, is_east_west: bool) -> Vec<(Vec3, Vec3)> {
-    // 斑馬線規格：寬 5m，白線寬 0.5m，間隔 0.5m
-    let stripe_width = 0.5;
-    let stripe_gap = 0.5;
-    let crossing_width = 5.0; // 行人穿越區域寬度
-    let stripe_count = (length / (stripe_width + stripe_gap)) as i32;
-    (0..stripe_count)
-        .map(|i| {
-            // 以中心對稱：第一條和最後一條離中心一樣遠
-            let offset = (i as f32 - (stripe_count - 1) as f32 / 2.0) * (stripe_width + stripe_gap);
-            let (x, z, sx, sz) = if is_east_west {
-                // 沿 X 延伸：條紋沿 X 排開，每條沿 Z 長 5 m
-                (center.x + offset, center.z, stripe_width, crossing_width)
-            } else {
-                // 沿 Z 延伸：條紋沿 Z 排開，每條沿 X 長 5 m
-                (center.x, center.z + offset, crossing_width, stripe_width)
-            };
-            (
-                Vec3::new(x, center.y, z),
-                Vec3::new(sx, MARKING_THICKNESS, sz),
-            )
-        })
-        .collect()
-}
-
-/// 生成斑馬線
-pub fn spawn_zebra_crossing(
+/// 生成斑馬線：每條條紋一個實體，薄薄一片、中心高度 y；南北向、東西向的路各共用一個 mesh。
+/// 回傳生成了幾條斑馬線
+pub fn spawn_zebra_crossings<'a>(
     commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
+    meshes: &mut Assets<Mesh>,
     material: &Handle<StandardMaterial>,
-    center: Vec3,
-    length: f32,        // 斑馬線總長度
-    is_east_west: bool, // true = 東西向 (X方向), false = 南北向 (Z方向)
-) {
-    for (pos, size) in zebra_stripes(center, length, is_east_west) {
-        commands.spawn((
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(pos),
-            GlobalTransform::default(),
-        ));
+    zebras: impl IntoIterator<Item = &'a Zebra>,
+    y: f32,
+) -> usize {
+    let north_south = meshes.add(Cuboid::new(
+        ZEBRA_STRIPE_WIDTH,
+        MARKING_THICKNESS,
+        ZEBRA_DEPTH,
+    ));
+    let east_west = meshes.add(Cuboid::new(
+        ZEBRA_DEPTH,
+        MARKING_THICKNESS,
+        ZEBRA_STRIPE_WIDTH,
+    ));
+    let mut count = 0;
+    for zebra in zebras {
+        // 共用的 mesh 是 ZEBRA_DEPTH 深；斑馬線都由號誌點的幾何產生，深度一定是它
+        debug_assert!(
+            (zebra.along.1 - zebra.along.0 - ZEBRA_DEPTH).abs() < 1e-3,
+            "{zebra:?}"
+        );
+        let mesh = match zebra.axis {
+            RoadAxis::NorthSouth => &north_south,
+            RoadAxis::EastWest => &east_west,
+        };
+        for stripe in zebra.stripes() {
+            let centre = stripe.center();
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(centre.x, y, centre.y),
+            ));
+        }
+        count += 1;
     }
+    count
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn east_west_crossing_stripes_span_the_road_along_x() {
-        // 沿 X 延伸的斑馬線（橫跨南北向的路）：條紋 X 0.5 × Z 5，沿 X 排開、以中心對稱
-        let stripes = zebra_stripes(Vec3::new(0.0, 0.06, -10.0), 15.0, true);
-        assert_eq!(stripes.len(), 15);
-        assert_eq!(
-            stripes[0],
-            (
-                Vec3::new(-7.0, 0.06, -10.0),
-                Vec3::new(0.5, MARKING_THICKNESS, 5.0)
-            )
-        );
-        assert_eq!(
-            stripes[14],
-            (
-                Vec3::new(7.0, 0.06, -10.0),
-                Vec3::new(0.5, MARKING_THICKNESS, 5.0)
-            )
-        );
-    }
-
-    #[test]
-    fn north_south_crossing_stripes_span_the_road_along_z() {
-        let stripes = zebra_stripes(Vec3::new(-10.0, 0.06, 50.0), 16.0, false);
-        assert_eq!(stripes.len(), 16);
-        assert_eq!(
-            stripes[0],
-            (
-                Vec3::new(-10.0, 0.06, 42.5),
-                Vec3::new(5.0, MARKING_THICKNESS, 0.5)
-            )
-        );
-        assert_eq!(
-            stripes[15],
-            (
-                Vec3::new(-10.0, 0.06, 57.5),
-                Vec3::new(5.0, MARKING_THICKNESS, 0.5)
-            )
-        );
-    }
 
     #[test]
     fn world_tiled_plane_uvs_follow_world_coordinates() {

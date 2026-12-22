@@ -21,6 +21,10 @@ pub struct OsmFile {
     pub roads: Vec<RoadSegmentSpec>,
     /// 有號誌的路口：兩條路名（一南北、一東西，順序不拘）
     pub signal_junctions: Vec<(String, String)>,
+    /// 行人穿越號誌（車行道×徒步街）：兩條路名（一南北、一東西，順序不拘）
+    pub crossing_signals: Vec<(String, String)>,
+    /// 路段中間的行人穿越號誌
+    pub midblock_signals: Vec<MidblockSignalSpec>,
     /// 地標的輪廓
     pub landmarks: Vec<FootprintSpec>,
     /// 邊界內每一個建築輪廓（地標的也在裡面）
@@ -117,6 +121,14 @@ pub enum BandSpec {
     Carriageway(f32, u32),
     /// 分隔島（寬度）
     Island(f32),
+}
+
+/// 路段中間的行人穿越號誌：路名與沿路座標（南北向是 Z、東西向是 X），是斑馬線的中心
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MidblockSignalSpec {
+    pub street: String,
+    pub at: f32,
 }
 
 /// 地標的輪廓：外接矩形與 OpenStreetMap 標的樓層數（沒標是 `None`）

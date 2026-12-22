@@ -113,7 +113,7 @@ fn water_tank_mesh() -> Mesh {
 }
 
 /// 蓋出每一棟一般建築：位置與大小照地圖資料，牆色與亮燈分組由名稱（建地編號）決定。
-/// `Building` 的名字留空，世界名牌才不會替每一棟街屋都掛一塊
+/// `Building` 的名字留空：地圖資料裡的名稱是建地編號，不是給玩家看的名字
 pub fn spawn_street_buildings(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn each_street_building_fills_its_size_with_no_name_tag() {
+    fn each_street_building_fills_its_size_and_has_no_name() {
         // 乙有騎樓：組合碰撞體的外框仍是整個範圍（上半部蓋滿 XZ、一樓的方塊與柱子讓底落到地面）。
         // 方塊伸出範圍時外框會變大；一樓的方塊或柱子少了、或放在範圍裡的錯位置，外框看不出來：
         // 那些由 buildings/arcade_tests（每一塊的位置）與 map_data/tests_arcades（走道、一樓、柱子該在哪）驗
@@ -355,7 +355,7 @@ mod tests {
                 "{size} 應是 {}",
                 building.size
             );
-            // 名字留空：世界名牌只替有名字的建築生成
+            // 建地編號不當成建築的名字
             assert!(name.is_empty(), "{name}");
         }
     }

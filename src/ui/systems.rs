@@ -216,8 +216,10 @@ pub fn setup_ui(
     mut commands: Commands,
     chinese_font: Res<ChineseFont>,
     layout: Res<crate::world::MapLayout>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let font = chinese_font.font.clone();
+    let picture = images.add(super::map_picture::map_picture(&layout).into_image());
 
     super::setup_hud::setup_player_status_hud(&mut commands, &font);
     super::setup_map::setup_minimap_hud(&mut commands, &font, &layout);
@@ -225,6 +227,6 @@ pub fn setup_ui(
     super::setup_hud::setup_control_hints(&mut commands, &font);
     super::setup_hud::setup_radio_display(&mut commands, &font);
     super::setup_menu::setup_pause_menu(&mut commands, &font);
-    super::setup_map::setup_full_map(&mut commands, &font, &layout);
+    super::setup_map::setup_full_map(&mut commands, &font, &layout, picture);
     super::save_slot_ui::setup_save_slot_ui_panel(&mut commands, &font);
 }

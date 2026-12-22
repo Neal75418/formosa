@@ -8,11 +8,13 @@ mod crosshair;
 mod damage_indicator;
 mod delivery_app;
 mod enemy_health_bars;
+mod fullmap_content;
 mod gps_navigation;
 mod hud;
 mod init;
 mod interaction_prompt;
 mod loading_screen;
+mod map_picture;
 mod map_projection;
 mod minimap;
 mod mod_shop;
@@ -35,7 +37,11 @@ mod weather_hud;
 mod fps_counter;
 
 #[cfg(test)]
+mod fullmap_tests;
+#[cfg(test)]
 mod map_marker_tests;
+#[cfg(test)]
+mod map_picture_tests;
 #[cfg(test)]
 mod map_rules;
 #[cfg(test)]

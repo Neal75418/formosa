@@ -260,20 +260,21 @@ pub fn update_minimap_gps_marker(
     // 收集現有標記
     let markers: Vec<_> = marker_query.iter_mut().collect();
 
-    // 如果標記已存在，只更新位置和可見性（避免每幀重建）
+    // 如果標記已存在，只更新位置和可見性（避免每幀重建）；
+    // 可見性跟著小地圖：大地圖開著、小地圖隱藏時標記也不畫
     if markers.len() >= 2 {
         let mut iter = markers.into_iter();
         // 外圈脈衝（第一個標記）
         if let Some((_, mut node, mut vis)) = iter.next() {
             node.left = Val::Px(minimap_x - 8.0);
             node.top = Val::Px(minimap_y - 8.0);
-            *vis = Visibility::Visible;
+            *vis = Visibility::Inherited;
         }
         // 核心點（第二個標記）
         if let Some((_, mut node, mut vis)) = iter.next() {
             node.left = Val::Px(minimap_x - 4.0);
             node.top = Val::Px(minimap_y - 4.0);
-            *vis = Visibility::Visible;
+            *vis = Visibility::Inherited;
         }
         return;
     }
@@ -303,7 +304,7 @@ pub fn update_minimap_gps_marker(
             },
             BackgroundColor(Color::srgba(1.0, 0.85, 0.0, 0.3)),
             BorderRadius::all(Val::Px(8.0)),
-            Visibility::Visible,
+            Visibility::Inherited,
             MinimapGpsMarker,
         ));
 
@@ -319,7 +320,7 @@ pub fn update_minimap_gps_marker(
             },
             BackgroundColor(GPS_MARKER_COLOR),
             BorderRadius::all(Val::Px(4.0)),
-            Visibility::Visible,
+            Visibility::Inherited,
             MinimapGpsMarker,
         ));
     });

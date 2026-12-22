@@ -2,6 +2,10 @@
 
 use bevy::prelude::*;
 
+/// 小地圖最外層的框（大地圖開著時整個隱藏）
+#[derive(Component)]
+pub struct MinimapFrame;
+
 /// 小地圖容器
 #[derive(Component)]
 pub struct MinimapContainer;
@@ -17,6 +21,10 @@ pub struct FullMapContainer;
 /// 大地圖玩家標記
 #[derive(Component)]
 pub struct FullMapPlayerMarker;
+
+/// 大地圖上顯示底圖的節點
+#[derive(Component)]
+pub struct MapPictureNode;
 
 /// 小地圖掃描線
 #[derive(Component)]

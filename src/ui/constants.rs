@@ -113,8 +113,6 @@ pub const MINIMAP_BORDER: Color = Color::srgba(0.15, 0.35, 0.2, 0.95);
 pub const MINIMAP_INNER_BORDER: Color = Color::srgba(0.05, 0.15, 0.08, 0.9);
 /// 小地圖背景色（深綠軍事風）
 pub const MINIMAP_BG: Color = Color::srgba(0.08, 0.12, 0.08, 0.92);
-/// 玩家標記核心色
-pub const PLAYER_MARKER_CORE: Color = Color::srgb(1.0, 0.15, 0.1);
 /// 方位標示背景色
 pub const COMPASS_BG: Color = Color::srgba(0.1, 0.1, 0.1, 0.7);
 /// 北方標示色（紅色更醒目）
@@ -334,8 +332,6 @@ pub const TEXT_SECONDARY: Color = Color::srgba(0.65, 0.65, 0.7, 0.9);
 pub const TEXT_MUTED: Color = Color::srgba(0.5, 0.5, 0.55, 0.8);
 /// 面板邊框灰
 pub const PANEL_BORDER_GRAY: Color = Color::srgba(0.3, 0.3, 0.35, 0.4);
-/// 綠色地圖區塊
-pub const MAP_AREA_GREEN: Color = Color::srgba(0.3, 0.4, 0.3, 0.1);
 
 // ============================================================================
 // 小地圖 & 全屏地圖尺寸

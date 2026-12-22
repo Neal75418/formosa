@@ -29,7 +29,7 @@
 - 有地圖內建築伸出邊界：西門紅樓佔地到 Z 81.5（超出 `MapBounds` 17.5 m）
 - 晴天霧能見度 300 m（ExponentialSquared，對比門檻 0.05）：200 m 處遮掉約 74%、300 m 處約 95% → 樓群最遠放到邊界外約 160 m
 - 預設鏡頭 pitch 0.5、距離 18 m（玩家可用滑鼠／滾輪調到 5–80 m）、垂直 FOV 70°：攝影機在玩家後方水平 15.8 m 起，最遠可退到牆外約 76 m；攝影機沒有碰撞處理；開車時鏡頭追的是車子
-- `Building` 會被建築頭上的名稱標籤（`ui/minimap.rs` 的 `setup_world_name_tags`）與 `entity_naming`（dev_tools）抓去用 → 剪影不能掛它
+- `Building` 會被 `entity_naming`（dev_tools）抓去用 → 剪影不能掛它
 
 ## 一、配置
 

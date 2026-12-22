@@ -3,13 +3,15 @@
 use bevy::prelude::*;
 
 use super::components::{
-    FullMapContainer, FullMapPlayerMarker, MinimapContainer, MinimapPlayerGlow,
+    FullMapContainer, FullMapPlayerMarker, MinimapContainer, MinimapFrame, MinimapPlayerGlow,
     MinimapPlayerMarker, MinimapScanLine,
 };
 #[allow(clippy::wildcard_imports)]
 use super::constants::*;
+use super::fullmap_content::spawn_fullmap_content;
+use super::map_picture::{ui_color, BUILDING, CARRIAGEWAY, ISLAND, LANDMARK, PAVING, WALKWAY};
 use super::map_projection::{fullmap_projection, minimap_projection, MapProjection};
-use super::minimap::spawn_map_layer;
+use super::minimap::spawn_minimap_layer;
 use super::systems::{spawn_compass_marker, spawn_full_screen_overlay};
 use crate::world::MapLayout;
 
@@ -199,37 +201,6 @@ fn spawn_fullmap_player_marker(map: &mut ChildSpawnerCommands, proj: MapProjecti
     });
 }
 
-/// 生成大地圖網格線
-#[allow(clippy::cast_precision_loss)]
-fn spawn_fullmap_grid_lines(map: &mut ChildSpawnerCommands) {
-    for i in 0..9 {
-        map.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(100.0 * i as f32),
-                left: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Px(1.0),
-                ..default()
-            },
-            BackgroundColor(MAP_AREA_GREEN),
-        ));
-    }
-    for i in 0..13 {
-        map.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                left: Val::Px(100.0 * i as f32),
-                width: Val::Px(1.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            BackgroundColor(MAP_AREA_GREEN),
-        ));
-    }
-}
-
 fn spawn_fullmap_title(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
     parent
         .spawn((Node {
@@ -288,9 +259,18 @@ fn spawn_fullmap_legend_and_hints(parent: &mut ChildSpawnerCommands, font: &Hand
             BorderRadius::all(Val::Px(6.0)),
         ))
         .with_children(|legend| {
-            spawn_legend_item(legend, Color::srgb(0.5, 0.5, 0.55), "道路", font.clone());
-            spawn_legend_item(legend, Color::srgb(0.8, 0.25, 0.2), "地標", font.clone());
-            spawn_legend_item(legend, PLAYER_MARKER_CORE, "你", font.clone());
+            // 和底圖同一組顏色；玩家標記是白色
+            for (color, label) in [
+                (ui_color(CARRIAGEWAY), "車道"),
+                (ui_color(WALKWAY), "人行道"),
+                (ui_color(ISLAND), "分隔島"),
+                (ui_color(PAVING), "徒步區"),
+                (ui_color(BUILDING), "建築"),
+                (ui_color(LANDMARK), "地標"),
+                (Color::WHITE, "你"),
+            ] {
+                spawn_legend_item(legend, color, label, font.clone());
+            }
         });
 
     // 操作提示
@@ -404,7 +384,6 @@ fn spawn_minimap_scan_effects(parent: &mut ChildSpawnerCommands) {
 // 分區設置函數
 // ============================================================================
 /// 設置右上角小地圖（GTA 風格多層邊框）
-#[allow(clippy::too_many_lines)]
 pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, layout: &MapLayout) {
     // 外層發光框
     commands
@@ -423,6 +402,7 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
             BackgroundColor(MINIMAP_GLOW),
             BorderRadius::all(Val::Px(12.0)),
             GlobalTransform::default(), // B0004: 後代有 Transform（玩家標記）
+            MinimapFrame,
         ))
         .with_children(|glow| {
             // 主邊框層
@@ -464,7 +444,7 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
                         let mw_fac = 0.7;
 
                         let proj = minimap_projection(&layout.bounds);
-                        spawn_map_layer(parent, proj, mw_fac, false, font.clone(), layout);
+                        spawn_minimap_layer(parent, proj, mw_fac, font, layout);
 
                         // === 雷達掃描線（GTA 風格）===
                         parent.spawn((
@@ -517,8 +497,12 @@ pub(super) fn setup_minimap_hud(commands: &mut Commands, font: &Handle<Font>, la
 }
 
 /// 設置大地圖（GTA 風格，初始隱藏）
-#[allow(clippy::too_many_lines)]
-pub(super) fn setup_full_map(commands: &mut Commands, font: &Handle<Font>, layout: &MapLayout) {
+pub(super) fn setup_full_map(
+    commands: &mut Commands,
+    font: &Handle<Font>,
+    layout: &MapLayout,
+    picture: Handle<Image>,
+) {
     spawn_full_screen_overlay(
         commands,
         FULLMAP_BG,
@@ -579,40 +563,9 @@ pub(super) fn setup_full_map(commands: &mut Commands, font: &Handle<Font>, layou
                             GlobalTransform::default(), // B0004: 後代有 Transform（玩家標記）
                         ))
                         .with_children(|map| {
-                            // 角落高光效果
-                            map.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    top: Val::Px(0.0),
-                                    left: Val::Px(0.0),
-                                    width: Val::Px(150.0),
-                                    height: Val::Px(100.0),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.25, 0.35, 0.25, 0.12)),
-                                BorderRadius::top_left(Val::Px(6.0)),
-                            ));
-                            map.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    top: Val::Px(0.0),
-                                    right: Val::Px(0.0),
-                                    width: Val::Px(150.0),
-                                    height: Val::Px(100.0),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.25, 0.35, 0.25, 0.08)),
-                                BorderRadius::top_right(Val::Px(6.0)),
-                            ));
-
-                            // 網格線（增加地圖質感）
-                            spawn_fullmap_grid_lines(map);
-
-                            // 地圖內容
-                            let fw_fac = 1.0;
-
+                            // 地圖內容：底圖、路名、地標名
                             let proj = fullmap_projection(&layout.bounds);
-                            spawn_map_layer(map, proj, fw_fac, true, font.clone(), layout);
+                            spawn_fullmap_content(map, proj, font, layout, picture);
 
                             // 玩家標記（圓形+箭頭指針）
                             spawn_fullmap_player_marker(map, proj);

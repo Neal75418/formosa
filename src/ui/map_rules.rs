@@ -19,15 +19,13 @@ use crate::world::{
 /// 東西「在建築裡」的判定留一點餘裕：貼著牆面的（招牌、櫥窗玻璃）不算
 const INSIDE_MARGIN: f32 = 0.05;
 
-/// UI 用的一次性系統：直接呼叫小地圖、大地圖的建立函式（字型給預設 handle 就好）
-fn spawn_map_huds(mut commands: Commands, layout: Res<MapLayout>) {
-    let font = Handle::<Font>::default();
-    super::setup_map::setup_minimap_hud(&mut commands, &font, &layout);
-    super::setup_map::setup_full_map(&mut commands, &font, &layout);
-}
-
 /// 不開視窗的 App：照遊戲的順序跑地圖相關的啟動系統一次
 pub(super) fn built_world() -> App {
+    built_world_with(|_| {})
+}
+
+/// 同 [`built_world`]，生成之前先讓呼叫端在 app 上加自己要的外掛、資源與系統
+pub(super) fn built_world_with(configure: impl FnOnce(&mut App)) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin));
     crate::world::install_map(&mut app);
@@ -36,6 +34,10 @@ pub(super) fn built_world() -> App {
         .init_asset::<Image>()
         .init_resource::<crate::world::FacadeTextures>()
         .insert_resource(crate::vehicle::SignalSeed(1))
+        // 遊戲建 HUD 的那個啟動系統（小地圖、大地圖都在裡面）；字型給預設 handle 就好
+        .insert_resource(super::components::ChineseFont {
+            font: Handle::default(),
+        })
         .add_systems(
             Startup,
             (
@@ -46,9 +48,10 @@ pub(super) fn built_world() -> App {
                 crate::pedestrian::setup_pathfinding_grid,
                 crate::pedestrian::setup_pedestrian_paths,
                 crate::environment::setup_world_destructibles,
-                spawn_map_huds,
+                super::systems::setup_ui,
             ),
         );
+    configure(&mut app);
     app.update();
     app
 }

@@ -41,6 +41,10 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# 測試執行檔不帶本專案的除錯資訊：每次重編少寫約一半，也不會在 target 留下舊的 .rcgu.o
+[profile.test.package.formosa]
+debug = 0
+
 # === Lint 政策 ===
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
